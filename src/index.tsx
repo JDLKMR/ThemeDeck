@@ -452,7 +452,7 @@ const UI_MODE_DESKTOP = 7;
 const UI_MODE_POLL_MS = 2000;
 const UI_MODE_CACHE_MS = 1000;
 const RUNNING_APP_POLL_MS = 1250;
-const LAUNCH_FINISH_FALLBACK_MS = 8000;
+const LAUNCH_FINISH_FALLBACK_MS = 6000;
 const SP_TAB_CANDIDATES = [
   "SP",
   "sp",
@@ -2690,7 +2690,7 @@ const insertThemeDeckMenu = (children: any, appId: number) => {
         Navigation.Navigate(`/themedeck/${latestAppId}`);
       }}
     >
-      Choose ThemeDeck music...
+      Choose Music...
     </MenuItem>
   );
 
@@ -6169,7 +6169,7 @@ const Content = () => {
               Build ID: {BUILD_ID}
             </div>
             <div style={{ fontSize: "0.86rem", opacity: 0.88, marginTop: "0.25rem" }}>
-              To assign music tracks, go to a game's page, select the "gear" icon, then "Choose ThemeDeck music..."
+              To assign music tracks, go to a game's page, select the "gear" icon, then "Choose Music..."
             </div>
             <hr style={{ margin: "0.4rem 0" }} />
           </div>
@@ -6845,11 +6845,11 @@ const Content = () => {
               </div>
               <div style={{ marginTop: "0.35rem" }}>
                 <SliderField
-                  value={Math.round(globalTrack.startOffset)}
+                  value={globalTrack.startOffset}
                   label="Start skip"
                   min={0}
                   max={30}
-                  step={1}
+                  step={0.25}
                   valueSuffix="s"
                   showValue
                   onChange={handleGlobalStartOffsetChange}
@@ -6944,11 +6944,11 @@ const Content = () => {
               </div>
               <div style={{ marginTop: "0.35rem" }}>
                 <SliderField
-                  value={Math.round(storeTrack.startOffset)}
+                  value={storeTrack.startOffset}
                   label="Start skip"
                   min={0}
                   max={30}
-                  step={1}
+                  step={0.25}
                   valueSuffix="s"
                   showValue
                   onChange={handleStoreStartOffsetChange}
@@ -8055,7 +8055,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
             </Focusable>
             <Focusable style={{display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 24px"}}>
               <SliderField className="themedeck-compact-slider" value={Math.round(track.volume * 100)} label="Volume" min={0} max={100} step={5} valueSuffix="%" showValue onChange={handleTrackVolumeChange} />
-              <SliderField className="themedeck-compact-slider" value={Math.round(track.startOffset)} label="Start skip" min={0} max={30} step={1} valueSuffix="s" showValue onChange={handleTrackStartOffsetChange} />
+              <SliderField className="themedeck-compact-slider" value={track.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={handleTrackStartOffsetChange} />
               <div style={{gridColumn: "1 / -1"}}><ToggleField checked={track.loop} label="Loop playlist" onChange={handleTrackLoopChange} /></div>
             </Focusable>
           </> : <div style={{fontSize: 13}}>No music selected yet.</div>}
