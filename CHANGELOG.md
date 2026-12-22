@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Fixes the missing music menu entry when pressing Start on a game in the library grid.
+
 ## 3.1.7 - 2026-11-02
 - Adds a disabled-by-default, opt-in background-app music setting below the launch stop timing controls (issue #8).
 - Allows game/global/store music in the full Steam menu while apps run; stops when gameplay regains focus.

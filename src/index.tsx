@@ -28,6 +28,7 @@ import {
   DialogButton,
   GamepadButton,
 } from "@decky/ui";
+import * as DeckyUI from "@decky/ui";
 import {
   callable,
   definePlugin,
@@ -2970,6 +2971,100 @@ const patchContextMenuFocus = () => {
     patches.unmount?.unpatch();
     setContextMenuActiveAppId(null);
   };
+};
+
+// Hook the game menu where its items are built, following SteamGridDB: the game
+// menu class renders an inner menu, and the items only exist one level down.
+// findVar comes from the @decky/ui that Decky Loader provides at runtime.
+const patchAppMenuClass = () => {
+  try {
+    const AppMenu: any = (DeckyUI as any).findVar?.(
+      (value: any) =>
+        !!value?.prototype?.AddToNewCollection &&
+        !!value?.prototype?.AddToFavorites &&
+        !!value?.prototype?.BuildManageSubmenu
+    );
+    const found = typeof AppMenu?.prototype?.render === "function";
+    logClient("info", "app_menu_class_hook", { found });
+    if (!found) return null;
+
+    const patches: Patch[] = [];
+    let active = true;
+    let appId: number | null = null; // game of the menu drawn last
+    let innerHooked = false;
+
+    const ownerId = (node: any) => extractAppId(node?._owner?.pendingProps?.overview?.appid);
+    const propId = (tree: any) =>
+      extractAppId(
+        findInTree(tree, (node: any) => node?.app?.appid, { walkable: ["props", "children"] })?.app?.appid
+      );
+
+    const addItem = (items: any) => {
+      if (!Array.isArray(items)) return;
+      pruneThemeDeckMenu(items);
+      // Submenus have no "Properties..." entry and are left alone.
+      const isAppMenu = items.some((item) =>
+        findInReactTree(item, (node: any) => !!node?.onSelected?.toString().includes("AppProperties"))
+      );
+      if (!active || !isAppMenu) return;
+      // The items can be newer than appId when Steam reuses a menu for another game.
+      const newer = items.find((item) => ownerId(item) && ownerId(item) !== appId);
+      const id = newer ? ownerId(newer) : propId(items) ?? appId;
+      if (id) insertThemeDeckMenu(items, id);
+    };
+
+    const hookInner = (proto: any) => {
+      if (!active || innerHooked || typeof proto?.render !== "function") return;
+      innerHooked = true;
+      patches.push(afterPatch(proto, "render", (_args: any[], rendered: any) => {
+        try {
+          addItem(rendered?.props?.children?.[0]);
+        } catch (error) {
+          console.error("[ThemeDeck] app menu insert failed", error);
+        }
+        return rendered;
+      }));
+      // Steam can refresh the game's data while the menu is open.
+      if (typeof proto.shouldComponentUpdate === "function") {
+        patches.push(afterPatch(proto, "shouldComponentUpdate", ([next]: any[], shouldUpdate: any) => {
+          try {
+            if (shouldUpdate === true) addItem(next?.children);
+          } catch (error) {
+            console.error("[ThemeDeck] app menu update failed", error);
+          }
+          return shouldUpdate;
+        }));
+      }
+    };
+
+    patches.push(afterPatch(AppMenu.prototype, "render", function (this: any, _args: any[], component: any) {
+      try {
+        appId =
+          ownerId(component) ??
+          propId(component?.props?.children) ??
+          extractAppId(this?.props?.overview?.appid);
+        if (!innerHooked && typeof component?.type === "function") {
+          afterPatch(component, "type", (_inner: any[], rendered: any) => {
+            hookInner(rendered?.type?.prototype);
+            return rendered;
+          });
+        } else {
+          addItem(component?.props?.children);
+        }
+      } catch (error) {
+        console.error("[ThemeDeck] app menu patch failed", error);
+      }
+      return component;
+    }));
+
+    return () => {
+      active = false;
+      patches.reverse().forEach((patch) => patch.unpatch());
+    };
+  } catch (error) {
+    console.error("[ThemeDeck] app menu class patch failed", error);
+    return null;
+  }
 };
 
 // Steam's newer client bundles no longer expose the LibraryContextMenu marker.
@@ -8195,9 +8290,11 @@ export default definePlugin(() => {
   const gamePatches = GAME_DETAIL_ROUTES.map((path) =>
     injectBridgeIntoRoute(path)
   );
-  const appMenuCreationUnpatch = patchAppMenuCreation();
-  const contextMenuUnpatch = patchContextMenuFocus();
-  const showContextMenuUnpatch = patchShowContextMenu();
+  const appMenuClassUnpatch = patchAppMenuClass();
+  // The older hooks only run when the class hook is unavailable.
+  const appMenuCreationUnpatch = appMenuClassUnpatch ? null : patchAppMenuCreation();
+  const contextMenuUnpatch = appMenuClassUnpatch ? null : patchContextMenuFocus();
+  const showContextMenuUnpatch = appMenuClassUnpatch ? null : patchShowContextMenu();
   routerHook.addRoute(
     "/themedeck/storage",
     () => <SongStorage Button={ControllerButton} onChanged={handleSongStorageChanged} />,
@@ -8239,6 +8336,7 @@ export default definePlugin(() => {
       stopAutoPlaybackCoordinator();
       stopPlayback(false, "onDismount");
       clearAudioCache();
+      appMenuClassUnpatch?.();
       appMenuCreationUnpatch?.();
       contextMenuUnpatch?.();
       showContextMenuUnpatch?.();
