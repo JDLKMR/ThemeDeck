@@ -2,6 +2,7 @@ import {
   PanelSection,
   PanelSectionRow,
   SliderField,
+  DropdownItem,
   Spinner,
   TextField,
   ToggleField,
@@ -28,7 +29,6 @@ import {
   DialogButton,
   GamepadButton,
 } from "@decky/ui";
-import * as DeckyUI from "@decky/ui";
 import {
   callable,
   definePlugin,
@@ -69,6 +69,7 @@ type BackendTrack = {
   volume?: number;
   start_offset?: number;
   loop?: boolean;
+  loop_last?: boolean;
   youtube_id?: string;
 };
 
@@ -82,6 +83,7 @@ type GameTrack = {
   volume: number;
   startOffset: number;
   loop: boolean;
+  loopLast?: boolean;
   youtubeId?: string;
   resumeTime?: number;
 };
@@ -113,8 +115,25 @@ type YouTubeResultAction = "preview" | "download";
 
 type DirectoryListing = {
   path: string;
+  parent?: string;
   dirs: string[];
   files: string[];
+};
+
+type LocalFileRoots = {
+  home: string;
+  separator?: string;
+  shortcuts: Array<{label: string; path: string}>;
+};
+
+type ErrorLogResponse = {
+  content: string;
+  path: string;
+  exists: boolean;
+  bytes: number;
+  lines: number;
+  generated_at: string;
+  exported_path?: string;
 };
 
 type YouTubeSearchResult = {
@@ -155,6 +174,7 @@ type GlobalTrack = {
   volume: number;
   startOffset: number;
   loop: boolean;
+  loopLast?: boolean;
 };
 type StoreTrack = GlobalTrack;
 type AmbientInterruptionMode = "stop" | "pause" | "mute";
@@ -286,7 +306,7 @@ type ControllerButtonProps = {
   style?: CSSProperties;
   className?: string;
   buttonRef?: (element: HTMLElement | null) => void;
-  onCancel?: () => void;
+  onCancel?: (event?: any) => void;
   onGamepadFocus?: (event: any) => void;
   onButtonDown?: (event: any) => void;
   onGamepadDirection?: (event: any) => void;
@@ -315,7 +335,7 @@ const ControllerButton = ({
     disabled={disabled}
     focusable={!disabled}
     onClick={(event: unknown) => onClick?.(event)}
-    onCancelButton={() => onCancel?.()}
+    onCancelButton={onCancel ? (event: unknown) => onCancel(event) : undefined}
     onButtonDown={onButtonDown}
     onGamepadDirection={onGamepadDirection}
     onGamepadFocus={(event: any) => {
@@ -362,11 +382,11 @@ const updateGlobalVolume = callable<[volume: number], BackendTrack>(
 const updateStoreVolume = callable<[volume: number], BackendTrack>(
   "set_store_volume"
 );
-const updateTrackStartOffset = callable<
-  [appId: number, startOffset: number],
+const updateSongStartOffset = callable<
+  [key: string, path: string, startOffset: number],
   RawTrackMap
->("set_start_offset");
-const updateTrackLoop = callable<[appId: number, loop: boolean], RawTrackMap>(
+>("set_song_start_offset");
+const updateTrackLoop = callable<[appId: number, loop: boolean, loopLast: boolean], RawTrackMap>(
   "set_loop"
 );
 const updateGlobalStartOffset = callable<[startOffset: number], BackendTrack>(
@@ -415,9 +435,22 @@ const logClientEvent = callable<
 const getSteamLibraryGames = callable<[], SteamLibraryGamesResponse>(
   "get_steam_library_games"
 );
+const getLocalFileRoots = callable<[], LocalFileRoots>(
+  "get_local_file_roots"
+);
+const getErrorLog = callable<[meta?: Record<string, unknown>], ErrorLogResponse>(
+  "get_error_log"
+);
+const exportErrorLog = callable<[meta?: Record<string, unknown>], ErrorLogResponse>(
+  "export_error_log"
+);
 
 const TRACKS_UPDATED_EVENT = "themedeck:tracks-updated";
 const AUDIO_EXTENSIONS = ["mp3", "aac", "flac", "ogg", "wav", "m4a"];
+const HOVER_PLAY_STORAGE_KEY = "themedeck:hoverPlay";
+const HOVER_PLAY_EVENT = "themedeck:hover-play-changed";
+const HOVER_CARD_STORAGE_KEY = "themedeck:hoverShowNowPlaying";
+const HOVER_CARD_EVENT = "themedeck:hover-card-changed";
 const AUTO_PLAY_STORAGE_KEY = "themedeck:autoPlay";
 const AUTO_PLAY_EVENT = "themedeck:auto-play-changed";
 const GLOBAL_AMBIENT_ENABLED_STORAGE_KEY = "themedeck:globalAmbientEnabled";
@@ -568,6 +601,34 @@ function logClient(
   });
 }
 
+const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_ignored) {
+    // Fall through to the legacy copy path.
+  }
+  try {
+    const helper = document.createElement("textarea");
+    helper.value = text;
+    helper.setAttribute("readonly", "true");
+    helper.style.position = "fixed";
+    helper.style.top = "0";
+    helper.style.left = "-9999px";
+    helper.style.opacity = "0";
+    document.body.appendChild(helper);
+    helper.focus();
+    helper.select();
+    const copied = document.execCommand("copy");
+    document.body.removeChild(helper);
+    return copied;
+  } catch (_ignored) {
+    return false;
+  }
+};
+
 const readPreference = (key: string, fallback = true): boolean => {
   try {
     const raw = window.localStorage?.getItem(key);
@@ -623,6 +684,13 @@ const isBackgroundMenuPlaybackAllowed = (): boolean => {
 };
 const shouldBlockRunningPlayback = (): boolean =>
   runningGameAppId !== null && !isBackgroundMenuPlaybackAllowed();
+
+const readHoverPlaySetting = (): boolean => readPreference(HOVER_PLAY_STORAGE_KEY, false);
+const persistHoverPlaySetting = (value: boolean) =>
+  persistPreference(HOVER_PLAY_STORAGE_KEY, HOVER_PLAY_EVENT, value);
+const readHoverCardSetting = (): boolean => readPreference(HOVER_CARD_STORAGE_KEY, true);
+const persistHoverCardSetting = (value: boolean) =>
+  persistPreference(HOVER_CARD_STORAGE_KEY, HOVER_CARD_EVENT, value);
 
 const readAutoPlaySetting = (): boolean =>
   readPreference(AUTO_PLAY_STORAGE_KEY, true);
@@ -911,7 +979,9 @@ const ensureAudio = () => {
         const audio = sharedAudio;
         if (!audio) return;
         if (eventName === "ended" && playbackState.status === "playing") {
-          void movePlaylist(1, true);
+          const repeatFrom = Number(audio.dataset.themedeckRepeatFrom ?? 0);
+          if (repeatFrom > 0) void restartSong(audio, repeatFrom);
+          else void movePlaylist(1, true);
         }
         // Chromium can leave captureStream tracks live but silent after a loop,
         // seek or resumed playback. Rebind on media lifecycle events, not silence.
@@ -1400,7 +1470,24 @@ const playlistForScope = (appId: number): GameTrack[] => {
     : appId === STORE_TRACK_APP_ID ? latestStoreTrackForAutoPlay : latestTracksForAutoPlay[appId];
   if (!root) return [];
   return [root, ...(root.additionalTracks ?? [])].map(item => ({...item, appId,
-    volume: root.volume, startOffset: root.startOffset, loop: root.loop, additionalTracks: undefined}));
+    volume: root.volume, loop: root.loop, loopLast: root.loopLast, additionalTracks: undefined}));
+};
+// Whether the audio element should repeat this song instead of advancing.
+const shouldRepeatSong = (list: GameTrack[], path: string | undefined, loop: boolean, loopLast?: boolean) =>
+  loop && (list.length <= 1 || (Boolean(loopLast) && list[list.length - 1].path === path));
+// Native looping restarts at 0:00, so a song with a start skip is restarted on "ended" instead.
+const applyRepeat = (audio: HTMLAudioElement, repeat: boolean, startOffset = 0) => {
+  audio.loop = repeat && startOffset <= 0;
+  if (repeat && startOffset > 0) audio.dataset.themedeckRepeatFrom = String(startOffset);
+  else delete audio.dataset.themedeckRepeatFrom;
+};
+const restartSong = async (audio: HTMLAudioElement, startOffset: number) => {
+  try {
+    await seekAudioToOffset(audio, startOffset);
+    await audio.play();
+  } catch (error) {
+    console.error("[ThemeDeck] failed to repeat song", error);
+  }
 };
 const selectedPlaylistTrack = (track: GameTrack): GameTrack => {
   const list = playlistForScope(track.appId);
@@ -1434,7 +1521,8 @@ const toggleCardPlayback = async () => {
   } else {
     try {
       userPausedScope = null;
-      if (audio.ended) audio.currentTime = 0;
+      if (audio.ended) audio.currentTime = playlistForScope(playbackState.appId)
+        .find(item => item.path === currentPlayingTrack?.path)?.startOffset ?? 0;
       await audio.play();
       notifyPlayback({...playbackState, paused: false});
     } catch (error) {
@@ -1548,7 +1636,7 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
       }
     }
 
-    audio.loop = playlistForScope(track.appId).length <= 1 && track.loop !== false;
+    applyRepeat(audio, shouldRepeatSong(playlistForScope(track.appId), track.path, track.loop !== false, track.loopLast), clamp(track.startOffset ?? 0, 0, 30));
     audio.muted = false;
     audio.volume = getEffectiveTrackVolume(track.volume);
     const configuredOffset = clamp(track.startOffset ?? 0, 0, 30);
@@ -1691,13 +1779,15 @@ const applyVolumeToActiveTrack = (appId: number, volume: number) => {
   sharedAudio.volume = getEffectiveTrackVolume(volume);
 };
 
-const applyStartOffsetToActiveTrack = (appId: number, startOffset: number) => {
+const applyStartOffsetToActiveTrack = (appId: number, startOffset: number, path: string) => {
   if (!sharedAudio) {
     return;
   }
-  if (playbackState.appId !== appId || playbackState.status !== "playing") {
+  if (playbackState.appId !== appId || playbackState.status !== "playing" || currentPlayingTrack?.path !== path) {
     return;
   }
+  currentPlayingTrack = {...currentPlayingTrack, startOffset};
+  applyRepeat(sharedAudio, sharedAudio.loop || Boolean(sharedAudio.dataset.themedeckRepeatFrom), startOffset);
   try {
     sharedAudio.currentTime = clamp(startOffset, 0, 30);
   } catch (_ignored) {
@@ -1705,14 +1795,14 @@ const applyStartOffsetToActiveTrack = (appId: number, startOffset: number) => {
   }
 };
 
-const applyLoopToActiveTrack = (appId: number, loop: boolean) => {
+const applyLoopToActiveTrack = (appId: number, loop: boolean, loopLast = false) => {
   if (!sharedAudio) {
     return;
   }
   if (playbackState.appId !== appId || playbackState.status !== "playing") {
     return;
   }
-  sharedAudio.loop = playlistForScope(appId).length <= 1 && loop;
+  applyRepeat(sharedAudio, shouldRepeatSong(playlistForScope(appId), currentPlayingTrack?.path, loop, loopLast), currentPlayingTrack?.startOffset);
 };
 
 const getTrackVolumeForPlaybackState = (state: PlaybackState): number | undefined => {
@@ -2973,100 +3063,6 @@ const patchContextMenuFocus = () => {
   };
 };
 
-// Hook the game menu where its items are built, following SteamGridDB: the game
-// menu class renders an inner menu, and the items only exist one level down.
-// findVar comes from the @decky/ui that Decky Loader provides at runtime.
-const patchAppMenuClass = () => {
-  try {
-    const AppMenu: any = (DeckyUI as any).findVar?.(
-      (value: any) =>
-        !!value?.prototype?.AddToNewCollection &&
-        !!value?.prototype?.AddToFavorites &&
-        !!value?.prototype?.BuildManageSubmenu
-    );
-    const found = typeof AppMenu?.prototype?.render === "function";
-    logClient("info", "app_menu_class_hook", { found });
-    if (!found) return null;
-
-    const patches: Patch[] = [];
-    let active = true;
-    let appId: number | null = null; // game of the menu drawn last
-    let innerHooked = false;
-
-    const ownerId = (node: any) => extractAppId(node?._owner?.pendingProps?.overview?.appid);
-    const propId = (tree: any) =>
-      extractAppId(
-        findInTree(tree, (node: any) => node?.app?.appid, { walkable: ["props", "children"] })?.app?.appid
-      );
-
-    const addItem = (items: any) => {
-      if (!Array.isArray(items)) return;
-      pruneThemeDeckMenu(items);
-      // Submenus have no "Properties..." entry and are left alone.
-      const isAppMenu = items.some((item) =>
-        findInReactTree(item, (node: any) => !!node?.onSelected?.toString().includes("AppProperties"))
-      );
-      if (!active || !isAppMenu) return;
-      // The items can be newer than appId when Steam reuses a menu for another game.
-      const newer = items.find((item) => ownerId(item) && ownerId(item) !== appId);
-      const id = newer ? ownerId(newer) : propId(items) ?? appId;
-      if (id) insertThemeDeckMenu(items, id);
-    };
-
-    const hookInner = (proto: any) => {
-      if (!active || innerHooked || typeof proto?.render !== "function") return;
-      innerHooked = true;
-      patches.push(afterPatch(proto, "render", (_args: any[], rendered: any) => {
-        try {
-          addItem(rendered?.props?.children?.[0]);
-        } catch (error) {
-          console.error("[ThemeDeck] app menu insert failed", error);
-        }
-        return rendered;
-      }));
-      // Steam can refresh the game's data while the menu is open.
-      if (typeof proto.shouldComponentUpdate === "function") {
-        patches.push(afterPatch(proto, "shouldComponentUpdate", ([next]: any[], shouldUpdate: any) => {
-          try {
-            if (shouldUpdate === true) addItem(next?.children);
-          } catch (error) {
-            console.error("[ThemeDeck] app menu update failed", error);
-          }
-          return shouldUpdate;
-        }));
-      }
-    };
-
-    patches.push(afterPatch(AppMenu.prototype, "render", function (this: any, _args: any[], component: any) {
-      try {
-        appId =
-          ownerId(component) ??
-          propId(component?.props?.children) ??
-          extractAppId(this?.props?.overview?.appid);
-        if (!innerHooked && typeof component?.type === "function") {
-          afterPatch(component, "type", (_inner: any[], rendered: any) => {
-            hookInner(rendered?.type?.prototype);
-            return rendered;
-          });
-        } else {
-          addItem(component?.props?.children);
-        }
-      } catch (error) {
-        console.error("[ThemeDeck] app menu patch failed", error);
-      }
-      return component;
-    }));
-
-    return () => {
-      active = false;
-      patches.reverse().forEach((patch) => patch.unpatch());
-    };
-  } catch (error) {
-    console.error("[ThemeDeck] app menu class patch failed", error);
-    return null;
-  }
-};
-
 // Steam's newer client bundles no longer expose the LibraryContextMenu marker.
 // Intercept menu creation and wrap only the app menu identified by its behavior.
 const patchAppMenuCreation = () => {
@@ -3095,6 +3091,17 @@ const patchAppMenuCreation = () => {
           Wrapped = class extends Original {
             constructor(...args: any[]) {
               super(...args);
+              if (Original.toString().includes(".additionalActions")) {
+                // Return siblings at the Manage position, before Properties.
+                afterPatch(this, "BuildManageSubmenu", (_args: any[], manage: any) => {
+                  const appId = extractAppId(this.props?.overview?.appid);
+                  if (!active || !appId) return manage;
+                  const siblings = [manage];
+                  insertThemeDeckMenu(siblings, appId);
+                  return siblings;
+                });
+                return;
+              }
               // Resolve Steam's lazily bound render before patching the instance.
               afterPatch(this, "render", (_args: any[], result: any) => {
                 if (active) patchMenuItems(result, extractAppId(this.props?.overview?.appid));
@@ -3232,6 +3239,7 @@ const NowPlayingCard = ({gamePage = false}: {gamePage?: boolean}) => {
   const playback = usePlaybackStateValue();
   const appId = playback.appId;
   const [cardSettings] = useNowPlayingCardSettings();
+  useBooleanPreference(readHoverCardSetting, persistHoverCardSetting, HOVER_CARD_EVENT);
 
   const playingTrack = useMemo(() => {
     if (!appId || !cardSettings.enabled) {
@@ -3249,7 +3257,7 @@ const NowPlayingCard = ({gamePage = false}: {gamePage?: boolean}) => {
     }
     const sourceName =
       toHumanReadableTrackName(playingTrack.filename || "") ||
-      toHumanReadableTrackName(playingTrack.path.split("/").pop() || "");
+      toHumanReadableTrackName(getPathBasename(playingTrack.path));
     const gameName = appId === GLOBAL_AMBIENT_APP_ID ? "Global ambient music" : appId === STORE_TRACK_APP_ID ? "Store music" : appId ? getDisplayName(appId) : "Unknown game";
     const resolved = resolveNowPlayingText(sourceName, gameName);
     return {
@@ -3290,7 +3298,7 @@ const NowPlayingCard = ({gamePage = false}: {gamePage?: boolean}) => {
     textOverflow: "ellipsis",
   };
 
-  if (!parsedNowPlaying || (gamePage ? playback.appId !== activeDetailRouteAppId : (playback.appId ?? 0) > 0)) {
+  if (!parsedNowPlaying || (gamePage ? playback.appId !== activeDetailRouteAppId : ((playback.appId ?? 0) > 0 && !(readHoverPlaySetting() && readHoverCardSetting() && isHoverPlaybackRoute())))) {
     return null;
   }
 
@@ -3443,14 +3451,14 @@ const PlaylistPlaybackControls = () => {
   </div>;
 };
 
-const AssignedPlaylist = ({track, scope, refresh}: {track: GlobalTrack | null; scope: string; refresh: () => Promise<void>}) => {
+const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange}: {track: GlobalTrack | null; scope: string; refresh: () => Promise<void>; onStartOffsetChange: (path: string, value: number) => void}) => {
   const [busy, setBusy] = useState(false);
   const list = track ? [track, ...(track.additionalTracks ?? [])] : [];
   return <PanelSection title={`Assigned songs (${list.length})`}>
     <PanelSectionRow><div>
       <div style={{fontSize: 12, opacity: .7, marginBottom: 6}}>{list.length ? "New songs are added to this playlist. Use the arrows to change playback order." : "No songs yet. Search YouTube to add your first song."}</div>
     </div></PanelSectionRow>
-    {list.map((item, i) => <PanelSectionRow key={item.path}><div style={{width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "4px 0"}}>
+    {list.map((item, i) => <PanelSectionRow key={item.path}><div style={{width: "100%"}}><div style={{width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "4px 0"}}>
       <div title={item.filename} style={{flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13}}>{i + 1}. {toHumanReadableTrackName(item.filename)}</div>
       {list.length > 1 && <Focusable flow-children="row" style={{display: "flex", gap: 4}} >
         {([-1, 1] as const).map(direction => <ControllerButton key={direction} style={{minWidth: 30, width: 30, height: 28, padding: 0, fontSize: 14}}
@@ -3472,6 +3480,8 @@ const AssignedPlaylist = ({track, scope, refresh}: {track: GlobalTrack | null; s
         catch (error) { toaster.toast({title: "ThemeDeck", body: getErrorMessage(error, "Unable to remove song")}); }
         finally { setBusy(false); }
       }}>Remove</ControllerButton>
+    </div>
+    <SliderField className="themedeck-compact-slider" value={item.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={(value: number) => onStartOffsetChange(item.path, value)} />
     </div></PanelSectionRow>)}
   </PanelSection>;
 };
@@ -3719,6 +3729,12 @@ const extractYouTubeIdsFromText = (value?: string | null): string[] => {
   return Array.from(ids);
 };
 
+const getPathBasename = (value: string): string => {
+  const trimmed = String(value || "").replace(/[\\/]+$/, "");
+  const match = trimmed.match(/[^\\/]+$/);
+  return match ? match[0] : trimmed;
+};
+
 const toHumanReadableTrackName = (value: string): string => {
   let text = String(value || "").trim();
   if (!text) {
@@ -3779,7 +3795,7 @@ const normalizeGlobalTrack = (
   return {
     additionalTracks: (raw.additional_tracks ?? []).map(item => normalizeGlobalTrack(item)).filter((item): item is GlobalTrack => !!item),
     path: raw.path,
-    filename: raw.filename || raw.path.split("/").pop() || "Global track",
+    filename: raw.filename || getPathBasename(raw.path) || "Global track",
     volume: typeof raw.volume === "number" ? clamp(raw.volume) : 1,
     startOffset:
       typeof raw.start_offset === "number"
@@ -3808,7 +3824,7 @@ const normalizeTracks = (raw: RawTrackMap | null | undefined, updateShelves = tr
       path: track.path,
       filename:
         track.filename ||
-        track.path?.split("/").pop() ||
+        getPathBasename(track.path) ||
         `Track ${appId}`,
       volume:
         typeof track.volume === "number" ? clamp(track.volume) : 1,
@@ -3817,6 +3833,7 @@ const normalizeTracks = (raw: RawTrackMap | null | undefined, updateShelves = tr
           ? clamp(track.start_offset, 0, 30)
           : 0,
       loop: track.loop !== false,
+      loopLast: track.loop_last === true,
       youtubeId: typeof track.youtube_id === "string" ? track.youtube_id : undefined,
     };
   }
@@ -4116,6 +4133,203 @@ const refreshStoreContext = async () => {
   }
 };
 
+// Keep tile focus separate from detail/menu focus: opening a context menu must
+// not accidentally opt users into hover playback.
+let hoveredGameAppId: number | null = null;
+let stopHoverPlaybackWatcher: (() => void) | null = null;
+
+const getRouterPath = (): string => {
+  const candidates: string[] = [];
+  const pushInstance = (instance: any) => {
+    if (!instance) return;
+    const historyPath = instance?.m_history?.location?.pathname;
+    if (typeof historyPath === "string" && historyPath) candidates.push(historyPath);
+    const browserPath = instance?.BrowserWindow?.location?.pathname;
+    if (typeof browserPath === "string" && browserPath) candidates.push(browserPath);
+    const locationPath = instance?.LocationPathName;
+    if (typeof locationPath === "string" && locationPath) candidates.push(locationPath);
+  };
+  try { pushInstance(window.SteamUIStore?.GetFocusedWindowInstance?.()); } catch { /* ignore */ }
+  try { pushInstance(Router.WindowStore?.GamepadUIMainWindowInstance); } catch { /* ignore */ }
+  try { pushInstance((window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance); } catch { /* ignore */ }
+  try { pushInstance((window as any).SteamUIStore?.GetWindowForRunningAppNavigation?.()); } catch { /* ignore */ }
+  const libraryPath = getLibraryPath();
+  if (libraryPath) candidates.push(libraryPath);
+  try {
+    const windowPath = window.location?.pathname;
+    if (typeof windowPath === "string" && windowPath) candidates.push(windowPath);
+  } catch { /* ignore */ }
+  // Big Picture's wrapper URL can be "/index.html"; prefer a concrete router route.
+  for (const candidate of candidates) {
+    if (!/^\/index\.html(?:[?#]|$)/i.test(candidate)) return candidate;
+  }
+  return candidates[0] || "";
+};
+
+const isHoverPlaybackRoute = (): boolean => {
+  // Windows Steam can expose /routes/library/home rather than /library/home.
+  const path = getRouterPath().replace(/^\/routes(?=\/)/, "");
+  // A concrete Home/Library route is authoritative. The broad store probe
+  // scans retained windows/links and can report a store while Library is active.
+  // Actual Store and ThemeDeck routes cannot match this allowlist.
+  return /^\/(?:library|home)(?:\/|$)/.test(path) &&
+    !readAppIdFromRouteSignals() && !isThemeDeckRouteActive();
+};
+
+const tileAppIdFromElement = (target: Element | null): number | null => {
+  // Inspect only the target's ancestry, never sibling tiles in a grid.
+  for (let element = target, depth = 0; element && depth < 8; element = element.parentElement, depth++) {
+    for (const attribute of ["data-appid", "data-app-id", "data-gameid"]) {
+      const id = extractAppId(element.getAttribute(attribute));
+      if (id) return id;
+    }
+    const href = element.getAttribute("href") ?? "";
+    const match = href.match(/(?:\/library\/app\/|steam:\/\/(?:rungameid|run)\/)(\d+)/);
+    if (match) return extractAppId(match[1]);
+    // Steam's React game capsules usually carry the overview on their owner.
+    const fiberKey = Object.keys(element).find(key => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$"));
+    let fiber = fiberKey ? (element as any)[fiberKey] : null;
+    for (let level = 0; fiber && level < 6; level++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      const id = extractAppId(props?.overview?.appid, props?.app?.appid, props?.appid, props?.appId);
+      if (id) return id;
+    }
+  }
+  return null;
+};
+
+const startHoverPlaybackWatcher = () => {
+  let pending: number | null = null;
+  let candidate: number | null = null;
+  let pointerTarget: Element | null = null;
+  const documents = new Set<Document>();
+  const lastFocused = new Map<Document, Element | null>();
+  let lastDiagnostic = "";
+  let lastDiagnosticAt = 0;
+  const describe = (element: Element | null) => element ? {
+    tag: element.tagName,
+    classes: String(element.getAttribute("class") || "").slice(0, 200),
+    appid: tileAppIdFromElement(element),
+  } : null;
+  const diagnose = (reason: string, id: number | null) => {
+    const snapshot = {
+      build: BUILD_ID,
+      path: getRouterPath(),
+      enabled: readHoverPlaySetting(),
+      routeAllowed: isHoverPlaybackRoute(),
+      storeSignal: isStorePath(),
+      themeDeckSignal: isThemeDeckRouteActive(),
+      reason,
+      candidate: id,
+      selected: hoveredGameAppId,
+      hasAssignedTrack: !!(id && latestTracksForAutoPlay[id]),
+      detailAppId: readAppIdFromRouteSignals(),
+      bridgeAppId: activeDetailBridgeCount > 0 ? activeDetailRouteAppId : null,
+      runningBlocked: shouldBlockRunningPlayback(),
+      launchAppId: launchActivityAppId,
+      playbackAppId: playbackState.appId,
+      desktopMode: desktopModeActive,
+      documents: Array.from(documents, doc => ({
+        path: doc.location?.pathname,
+        focused: describe(doc.querySelector(".gpfocus") ?? doc.activeElement),
+      })),
+      pointer: describe(pointerTarget),
+    };
+    const key = JSON.stringify(snapshot);
+    const now = Date.now();
+    // Bound diagnostics even during rapid pointer/controller navigation.
+    if ((key !== lastDiagnostic && now - lastDiagnosticAt >= 1000) ||
+        now - lastDiagnosticAt >= 15000) {
+      lastDiagnostic = key;
+      lastDiagnosticAt = now;
+      logClient("info", "hover_diagnostic", snapshot);
+    }
+  };
+  const select = (id: number | null) => {
+    if (id === candidate) return;
+    candidate = id;
+    if (pending !== null) window.clearTimeout(pending);
+    pending = window.setTimeout(() => {
+      pending = null;
+      hoveredGameAppId = candidate;
+      logClient("info", "hover_selection", {
+        appId: hoveredGameAppId,
+        path: getRouterPath(),
+        hasAssignedTrack: !!(hoveredGameAppId && latestTracksForAutoPlay[hoveredGameAppId]),
+      });
+      scheduleAutoPlaybackFromContext();
+    }, 180);
+  };
+  const fromEvent = (event: Event) => {
+    pointerTarget = event.type === "pointerover" && event.target && (event.target as Element).nodeType === 1
+      ? event.target as Element : null;
+    refresh();
+  };
+  const leave = () => { pointerTarget = null; select(null); };
+  const refresh = () => {
+    if (!readHoverPlaySetting() || !isHoverPlaybackRoute()) {
+      pointerTarget = null;
+      select(null);
+      diagnose("setting_or_route_blocked", null);
+      return;
+    }
+    for (const doc of documents) {
+      // Steam controller navigation can move its focus class without DOM focus.
+      const focused = doc.querySelector(".gpfocus") ?? doc.activeElement;
+      if (lastFocused.has(doc) && lastFocused.get(doc) !== focused) pointerTarget = null;
+      lastFocused.set(doc, focused);
+      const id = tileAppIdFromElement(pointerTarget?.isConnected ? pointerTarget : null) ??
+        tileAppIdFromElement(focused);
+      if (id) { select(id); diagnose("tile_detected", id); return; }
+    }
+    select(null);
+    diagnose("no_tile_detected", null);
+  };
+  const attach = () => {
+    const nextDocuments = new Set<Document>();
+    try { if (typeof document !== "undefined") nextDocuments.add(document); } catch { /* ignore */ }
+    try {
+      const focusedDocument = window.SteamUIStore?.GetFocusedWindowInstance?.()?.BrowserWindow?.document;
+      if (focusedDocument) nextDocuments.add(focusedDocument);
+    } catch { /* ignore */ }
+    try {
+      const mainDocument = Router.WindowStore?.GamepadUIMainWindowInstance?.BrowserWindow?.document;
+      if (mainDocument) nextDocuments.add(mainDocument);
+    } catch { /* ignore */ }
+    try {
+      const mainDocument = (window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.BrowserWindow?.document;
+      if (mainDocument) nextDocuments.add(mainDocument);
+    } catch { /* ignore */ }
+    try {
+      const topDocument = window.top?.document;
+      if (topDocument) nextDocuments.add(topDocument);
+    } catch { /* ignore */ }
+    for (const doc of nextDocuments) {
+      if (!doc || documents.has(doc)) continue;
+      documents.add(doc);
+      doc.addEventListener("pointerover", fromEvent, true);
+      doc.addEventListener("focusin", fromEvent, true);
+      doc.addEventListener("focusout", fromEvent, true);
+      doc.addEventListener("gamepadfocus", fromEvent, true);
+      doc.addEventListener("pointerleave", leave);
+    }
+    refresh();
+  };
+  attach();
+  const timer = window.setInterval(attach, 150);
+  window.addEventListener(HOVER_PLAY_EVENT, refresh);
+  stopHoverPlaybackWatcher = () => {
+    window.clearInterval(timer);
+    if (pending !== null) window.clearTimeout(pending);
+    window.removeEventListener(HOVER_PLAY_EVENT, refresh);
+    for (const doc of documents) {
+      for (const name of ["pointerover", "focusin", "focusout", "gamepadfocus"]) doc.removeEventListener(name, fromEvent, true);
+      doc.removeEventListener("pointerleave", leave);
+    }
+    hoveredGameAppId = null;
+  };
+};
+
 const resolveAutoTrackFromContext = (): GameTrack | null => {
   if (shouldBlockRunningPlayback()) {
     return null;
@@ -4132,6 +4346,12 @@ const resolveAutoTrackFromContext = (): GameTrack | null => {
     if (gameTrack) {
       return gameTrack;
     }
+  }
+
+  if (!effectiveAppId && readHoverPlaySetting() && isHoverPlaybackRoute() &&
+      hoveredGameAppId && (launchActivityAppId === null || isBackgroundMenuPlaybackAllowed())) {
+    const gameTrack = latestTracksForAutoPlay[hoveredGameAppId];
+    if (gameTrack) return gameTrack;
   }
 
   // Never promote global/store ambient while an app launch/run is in progress.
@@ -4389,7 +4609,8 @@ const refreshAutoPlaybackTrackCache = async () => {
     latestStoreTrackForAutoPlay = normalizeGlobalTrack(storeData);
     if (sharedAudio && currentPlayingTrack) {
       const list = playlistForScope(currentPlayingTrack.appId);
-      sharedAudio.loop = list.length === 1 && list[0].loop;
+      const current = list.find(item => item.path === currentPlayingTrack?.path);
+      applyRepeat(sharedAudio, list.length > 0 && shouldRepeatSong(list, currentPlayingTrack.path, list[0].loop, list[0].loopLast), current?.startOffset);
     }
     if (
       !latestGlobalTrackForAutoPlay ||
@@ -4603,6 +4824,7 @@ const startAutoPlaybackCoordinator = () => {
   ambientInterruptionModeRuntime = readAmbientInterruptionModeSetting();
   launchStopModeRuntime = readLaunchStopModeSetting();
   masterVolumeRuntime = readMasterVolumeSetting() / 100;
+  startHoverPlaybackWatcher();
   startSystemLifecycleWatcher();
   startDesktopModeWatcher();
   startRunningGameWatcher();
@@ -4611,6 +4833,7 @@ const startAutoPlaybackCoordinator = () => {
   stopAutoPlaybackSubscription = subscribePlayback(() => {
     scheduleAutoPlaybackFromContext();
   });
+  window.addEventListener(HOVER_PLAY_EVENT, scheduleAutoPlaybackFromContext);
   window.addEventListener(AUTO_PLAY_EVENT, scheduleAutoPlaybackFromContext);
   window.addEventListener(
     GLOBAL_AMBIENT_ENABLED_EVENT,
@@ -4644,11 +4867,14 @@ const stopAutoPlaybackCoordinator = () => {
     return;
   }
   autoPlaybackStarted = false;
+  stopHoverPlaybackWatcher?.();
+  stopHoverPlaybackWatcher = null;
   stopSystemLifecycleWatcher();
   stopRunningGameWatcher();
   stopMainMenuWatcher();
   stopAutoPlaybackSubscription?.();
   stopAutoPlaybackSubscription = null;
+  window.removeEventListener(HOVER_PLAY_EVENT, scheduleAutoPlaybackFromContext);
   window.removeEventListener(AUTO_PLAY_EVENT, scheduleAutoPlaybackFromContext);
   window.removeEventListener(
     GLOBAL_AMBIENT_ENABLED_EVENT,
@@ -5071,6 +5297,8 @@ const Content = () => {
     new Set()
   );
   const [autoPlay, setAutoPlay] = useAutoPlaySetting();
+  const [hoverPlay, setHoverPlay] = useBooleanPreference(readHoverPlaySetting, persistHoverPlaySetting, HOVER_PLAY_EVENT);
+  const [hoverCard, setHoverCard] = useBooleanPreference(readHoverCardSetting, persistHoverCardSetting, HOVER_CARD_EVENT);
   const [globalAmbientEnabled, setGlobalAmbientEnabled] =
     useGlobalAmbientEnabledSetting();
   const [storeTrackEnabled, setStoreTrackEnabled] = useStoreTrackEnabledSetting();
@@ -5088,6 +5316,13 @@ const Content = () => {
   });
   const [ytDlpBusy, setYtDlpBusy] = useState(false);
   const [firefoxCookiesBusy, setFirefoxCookiesBusy] = useState(false);
+  const [errorLogBusy, setErrorLogBusy] = useState<"load" | "copy" | "save" | null>(
+    null
+  );
+  const [errorLogVisible, setErrorLogVisible] = useState(false);
+  const [errorLogContent, setErrorLogContent] = useState("");
+  const [errorLogStatus, setErrorLogStatus] = useState("");
+  const [errorLogSavedPath, setErrorLogSavedPath] = useState("");
   const [bulkAssign, setBulkAssign] = useState<BulkAssignStatus>({
     running: false,
     stopRequested: false,
@@ -5626,6 +5861,153 @@ const Content = () => {
     }
   };
 
+  const buildErrorLogMeta = useCallback((): Record<string, unknown> => {
+    try {
+      return {
+        build_id: BUILD_ID,
+        build_label: BUILD_LABEL,
+        user_agent:
+          typeof navigator !== "undefined" ? navigator.userAgent : "",
+        platform:
+          typeof navigator !== "undefined" ? navigator.platform : "",
+        language:
+          typeof navigator !== "undefined" ? navigator.language : "",
+        route: window.location?.pathname || "",
+        hover_play: readHoverPlaySetting(),
+        hover_show_now_playing: readHoverCardSetting(),
+        auto_play: readAutoPlaySetting(),
+        background_music: readBackgroundMusicSetting(),
+      };
+    } catch (_ignored) {
+      return {build_id: BUILD_ID, build_label: BUILD_LABEL};
+    }
+  }, []);
+
+  const loadErrorLog = useCallback(async (): Promise<ErrorLogResponse | null> => {
+    try {
+      const result = await getErrorLog(buildErrorLogMeta());
+      setErrorLogContent(result?.content || "");
+      setErrorLogStatus(
+        result?.exists
+          ? `Loaded ${result.lines} log lines (${result.bytes} bytes) from ${result.path}.`
+          : `No debug log file exists yet at ${result?.path || "the ThemeDeck log path"}.`
+      );
+      return result;
+    } catch (error) {
+      console.error("[ThemeDeck] load error log failed", error);
+      setErrorLogStatus(
+        `Could not load the error log: ${getErrorMessage(
+          error,
+          "Unknown error"
+        )}`
+      );
+      return null;
+    }
+  }, [buildErrorLogMeta]);
+
+  const handleToggleErrorLog = async () => {
+    if (errorLogBusy) return;
+    if (errorLogVisible) {
+      setErrorLogVisible(false);
+      return;
+    }
+    setErrorLogBusy("load");
+    try {
+      const result = await loadErrorLog();
+      if (result) {
+        setErrorLogVisible(true);
+      }
+    } finally {
+      setErrorLogBusy(null);
+    }
+  };
+
+  const handleCopyErrorLog = async () => {
+    if (errorLogBusy) return;
+    setErrorLogBusy("copy");
+    try {
+      const result = await getErrorLog(buildErrorLogMeta());
+      const content = result?.content || "";
+      setErrorLogContent(content);
+      setErrorLogSavedPath("");
+      const copied = content ? await copyTextToClipboard(content) : false;
+      if (!copied) {
+        setErrorLogVisible(true);
+        setErrorLogStatus(
+          "Clipboard copy failed. The full log is shown below; use Save full error log to file instead."
+        );
+        toaster.toast({
+          title: "ThemeDeck",
+          body: "Clipboard unavailable. The log is shown on screen; save it to a file instead.",
+        });
+        return;
+      }
+      setErrorLogStatus(
+        `Copied ${result?.lines ?? 0} log lines to the clipboard.`
+      );
+      toaster.toast({
+        title: "ThemeDeck",
+        body: "Full error log copied to clipboard.",
+      });
+    } catch (error) {
+      console.error("[ThemeDeck] copy error log failed", error);
+      setErrorLogStatus(
+        `Could not copy the error log: ${getErrorMessage(
+          error,
+          "Unknown error"
+        )}`
+      );
+      toaster.toast({
+        title: "ThemeDeck",
+        body: `Failed to copy error log: ${getErrorMessage(
+          error,
+          "Unknown error"
+        )}`,
+      });
+    } finally {
+      setErrorLogBusy(null);
+    }
+  };
+
+  const handleSaveErrorLog = async () => {
+    if (errorLogBusy) return;
+    setErrorLogBusy("save");
+    try {
+      const result = await exportErrorLog(buildErrorLogMeta());
+      const savedPath = result?.exported_path || "";
+      setErrorLogContent(result?.content || "");
+      setErrorLogSavedPath(savedPath);
+      setErrorLogStatus(
+        savedPath
+          ? `Saved full error log to ${savedPath}`
+          : "Error log saved, but no file path was returned."
+      );
+      toaster.toast({
+        title: "ThemeDeck",
+        body: savedPath
+          ? "Error log saved to file."
+          : "Error log saved.",
+      });
+    } catch (error) {
+      console.error("[ThemeDeck] save error log failed", error);
+      setErrorLogStatus(
+        `Could not save the error log: ${getErrorMessage(
+          error,
+          "Unknown error"
+        )}`
+      );
+      toaster.toast({
+        title: "ThemeDeck",
+        body: `Failed to save error log: ${getErrorMessage(
+          error,
+          "Unknown error"
+        )}`,
+      });
+    } finally {
+      setErrorLogBusy(null);
+    }
+  };
+
   const handleStopBulkAssign = useCallback(() => {
     if (!bulkAssign.running) {
       return;
@@ -6016,7 +6398,7 @@ const Content = () => {
     const nextGlobal = { ...globalTrack, startOffset: normalizedOffset };
     setGlobalTrack(nextGlobal);
     latestGlobalTrackForAutoPlay = nextGlobal;
-    applyStartOffsetToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedOffset);
+    applyStartOffsetToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedOffset, globalTrack.path);
     try {
       const updated = await updateGlobalStartOffset(normalizedOffset);
       const normalized = normalizeGlobalTrack(updated);
@@ -6129,7 +6511,7 @@ const Content = () => {
     const nextStore = { ...storeTrack, startOffset: normalizedOffset };
     setStoreTrack(nextStore);
     latestStoreTrackForAutoPlay = nextStore;
-    applyStartOffsetToActiveTrack(STORE_TRACK_APP_ID, normalizedOffset);
+    applyStartOffsetToActiveTrack(STORE_TRACK_APP_ID, normalizedOffset, storeTrack.path);
     try {
       const updated = await updateStoreStartOffset(normalizedOffset);
       const normalized = normalizeGlobalTrack(updated);
@@ -6270,6 +6652,122 @@ const Content = () => {
           </div>
         </PanelSectionRow>
       </PanelSection>
+      <PanelSection title="Error log & diagnostics">
+        <PanelSectionRow>
+          <div
+            style={{
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.45rem",
+            }}
+          >
+            <div style={{ opacity: 0.85, fontSize: "0.86rem" }}>
+              If anything fails, copy or save the full error log and send it with
+              your report. It includes the ThemeDeck debug log, build details,
+              environment info, and YouTube support paths.
+            </div>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.35rem",
+              }}
+            >
+              <button
+                className="DialogButton themedeck-fit themedeck-wrap"
+                onClick={handleCopyErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "copy"
+                  ? "Copying full error log..."
+                  : "Copy full error log"}
+              </button>
+              <button
+                className="DialogButton themedeck-fit themedeck-wrap"
+                onClick={handleSaveErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "save"
+                  ? "Saving full error log..."
+                  : "Save full error log to file"}
+              </button>
+              <button
+                className="DialogButton themedeck-fit themedeck-wrap"
+                onClick={handleToggleErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "load"
+                  ? "Loading error log..."
+                  : errorLogVisible
+                    ? "Hide full error log"
+                    : "Show full error log"}
+              </button>
+            </div>
+            {errorLogStatus ? (
+              <div
+                style={{
+                  fontSize: "0.82rem",
+                  opacity: 0.88,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {errorLogStatus}
+              </div>
+            ) : null}
+            {errorLogSavedPath ? (
+              <div
+                style={{
+                  fontSize: "0.78rem",
+                  fontFamily: "monospace",
+                  opacity: 0.85,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                Saved file: {errorLogSavedPath}
+              </div>
+            ) : null}
+            {errorLogVisible ? (
+              <pre
+                style={{
+                  width: "100%",
+                  maxHeight: "18rem",
+                  margin: 0,
+                  overflow: "auto",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  background: "rgba(0, 0, 0, 0.28)",
+                  borderRadius: "0.4rem",
+                  padding: "0.55rem",
+                  fontSize: "0.72rem",
+                  lineHeight: 1.35,
+                  userSelect: "text",
+                }}
+              >
+                {errorLogContent || "No log content loaded."}
+              </pre>
+            ) : null}
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
       <div style={{ marginTop: "-0.75rem" }}>
         <PanelSection>
           <PanelSectionRow>
@@ -6280,6 +6778,24 @@ const Content = () => {
               onChange={(value) => setAutoPlay(value)}
             />
           </PanelSectionRow>
+          <PanelSectionRow>
+            <ToggleField
+              checked={hoverPlay}
+              label="Play music when hovering over a game"
+              description="Play assigned music when you hover over a game tile or highlight it with a controller on Home or in your Library. Off by default."
+              onChange={setHoverPlay}
+            />
+          </PanelSectionRow>
+          {hoverPlay && (
+            <PanelSectionRow>
+              <ToggleField
+                checked={hoverCard}
+                label="Show Now Playing card for hover music"
+                description="Show the song card on Home and in the Library while hover music plays. Turn off to play hover music without the card."
+                onChange={setHoverCard}
+              />
+            </PanelSectionRow>
+          )}
           <PanelSectionRow>
             <div style={{ width: "100%" }}>
               <div style={{ fontWeight: 600 }}>
@@ -6643,7 +7159,7 @@ const Content = () => {
       </div>
       <PanelSection title="Song storage">
         <PanelSectionRow><ControllerButton onClick={() => Navigation.Navigate("/themedeck/storage")}>
-          Manage downloaded songs and preview cache
+          Manage songs, backups, and preview cache
         </ControllerButton></PanelSectionRow>
       </PanelSection>
       <PanelSection title="Auto-assign missing game tracks (yt-dlp)">
@@ -6941,7 +7457,7 @@ const Content = () => {
               <div style={{ marginTop: "0.35rem" }}>
                 <SliderField
                   value={globalTrack.startOffset}
-                  label="Start skip"
+                  label={globalTrack.additionalTracks?.length ? "Start skip (first song)" : "Start skip"}
                   min={0}
                   max={30}
                   step={0.25}
@@ -7040,7 +7556,7 @@ const Content = () => {
               <div style={{ marginTop: "0.35rem" }}>
                 <SliderField
                   value={storeTrack.startOffset}
-                  label="Start skip"
+                  label={storeTrack.additionalTracks?.length ? "Start skip (first song)" : "Start skip"}
                   min={0}
                   max={30}
                   step={0.25}
@@ -7096,12 +7612,16 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
   const [showYouTubeSetup, setShowYouTubeSetup] = useState(false);
   const [track, setTrack] = useState<GameTrack | null>(null);
   const [loading, setLoading] = useState(true);
-  const [currentDir, setCurrentDir] = useState("/home/deck");
+  const [currentDir, setCurrentDir] = useState("");
   const [browser, setBrowser] = useState<DirectoryListing>({
-    path: "/home/deck",
+    path: "",
+    parent: "",
     dirs: [],
     files: [],
   });
+  const [directoryShortcuts, setDirectoryShortcuts] = useState<
+    Array<{label: string; path: string}>
+  >([]);
   const [browserLoading, setBrowserLoading] = useState(true);
   const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpStatus>({
     installed: false,
@@ -7121,6 +7641,9 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
   const youtubeActionRefs = useRef<Record<string, HTMLElement | null>>({});
   const youtubeSearchButtonRef = useRef<HTMLElement | null>(null);
   const localBrowseButtonRef = useRef<HTMLElement | null>(null);
+  const playlistSettingsButtonRef = useRef<HTMLElement | null>(null);
+  // Bumped when the search is closed, so late search/preview responses are ignored.
+  const youtubeSessionRef = useRef(0);
   const assignedVideoIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of [track, ...(track?.additionalTracks ?? [])]) {
@@ -7257,7 +7780,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       if (!appId) return;
       setBrowserLoading(true);
       try {
-        const listing = await listDirectory(nextDir || currentDir);
+        const listing = await listDirectory(nextDir);
         setBrowser(listing);
         setCurrentDir(listing.path);
       } catch (error) {
@@ -7266,12 +7789,29 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
         setBrowserLoading(false);
       }
     },
-    [appId, currentDir]
+    [appId]
   );
 
   useEffect(() => {
-    refreshDirectory("/home/deck");
-  }, []);
+    let cancelled = false;
+    const initBrowser = async () => {
+      let roots: LocalFileRoots | null = null;
+      try {
+        roots = await getLocalFileRoots();
+      } catch (error) {
+        console.error("[ThemeDeck] local file roots failed", error);
+      }
+      if (cancelled) return;
+      if (Array.isArray(roots?.shortcuts) && roots.shortcuts.length) {
+        setDirectoryShortcuts(roots.shortcuts);
+      }
+      await refreshDirectory(roots?.home || undefined);
+    };
+    void initBrowser();
+    return () => {
+      cancelled = true;
+    };
+  }, [appId, refreshDirectory]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -7298,7 +7838,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
   const saveFromPath = async (fullPath: string) => {
     if (!appId) return;
     try {
-      const filename = fullPath.split("/").pop() || "track";
+      const filename = getPathBasename(fullPath) || "track";
       if (scope === "global") await assignGlobalTrack(fullPath, filename);
       else if (scope === "store") await assignStoreTrack(fullPath, filename);
       else await assignTrack(appId, fullPath, filename);
@@ -7336,10 +7876,29 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       });
       return;
     }
+    const session = ++youtubeSessionRef.current;
     setYoutubeLoading(true);
     setYoutubeError("");
+    const searchStartedAt = Date.now();
+    logClient("info", "youtube_search_started", {
+      appId,
+      query,
+      build: BUILD_ID,
+      installed: ytDlpStatus.installed,
+      ready: ytDlpStatus.ready,
+      denoInstalled: ytDlpStatus.deno_installed,
+    });
     try {
       const response = await searchYouTube(query, 20);
+      if (session !== youtubeSessionRef.current) return;
+      logClient("info", "youtube_search_results", {
+        appId,
+        count: response?.results?.length ?? 0,
+        displayedCount: (response?.results ?? []).filter(
+          result => !result.duration || result.duration <= 15 * 60
+        ).length,
+        elapsedMs: Date.now() - searchStartedAt,
+      });
       setYoutubeResults(
         (response?.results ?? []).filter(
           (result) => !result.duration || result.duration <= 15 * 60
@@ -7347,14 +7906,18 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       );
     } catch (error) {
       console.error("[ThemeDeck] youtube search failed", error);
+      if (session !== youtubeSessionRef.current) return;
       const message = getErrorMessage(error, "Unknown search error");
+      logClient("error", "youtube_search_failed", {
+        appId, error: message, elapsedMs: Date.now() - searchStartedAt,
+      });
       setYoutubeError(message);
       toaster.toast({
         title: "ThemeDeck",
         body: `YouTube search failed: ${message}`,
       });
     } finally {
-      setYoutubeLoading(false);
+      if (session === youtubeSessionRef.current) setYoutubeLoading(false);
       refreshYtDlpStatus(true);
     }
   };
@@ -7377,10 +7940,12 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       stopPreview();
       return;
     }
+    const session = youtubeSessionRef.current;
     setPreviewLoadingVideoId(result.id);
     setYoutubeError("");
     try {
       const response = await getYouTubePreviewStream(result.webpage_url);
+      if (session !== youtubeSessionRef.current) return;
       let previewUrl = (response?.stream_url || "").trim();
       if (!previewUrl && response?.data) {
         if (previewObjectUrlRef.current) {
@@ -7413,8 +7978,13 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       preview.currentTime = 0;
       preview.src = previewUrl;
       await preview.play();
+      if (session !== youtubeSessionRef.current) {
+        preview.pause();
+        return;
+      }
       setPreviewingVideoId(result.id);
     } catch (error) {
+      if (session !== youtubeSessionRef.current) return;
       const message = getErrorMessage(error, "Preview failed");
       setYoutubeError(`Preview failed: ${message}`);
       console.error("[ThemeDeck] youtube preview failed", error);
@@ -7455,12 +8025,22 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
     }
   };
 
-  const joinPath = (base: string, child: string) =>
-    base === "/" ? `/${child}` : `${base.replace(/\/$/, "")}/${child}`;
+  const joinPath = (base: string, child: string) => {
+    if (!base) return child;
+    const separator = base.includes("\\") ? "\\" : "/";
+    if (base === "/") return `/${child}`;
+    if (/^[A-Za-z]:[\\/]?$/.test(base)) {
+      return `${base.replace(/[\\/]*$/, separator)}${child}`;
+    }
+    return `${base.replace(/[\\/]+$/, "")}${separator}${child}`;
+  };
 
   const goUp = () => {
-    if (currentDir === "/") return;
-    const parent = currentDir.replace(/\/[^/]+$/, "") || "/";
+    const parent =
+      typeof browser.parent === "string"
+        ? browser.parent
+        : currentDir.replace(/[\\/][^\\/]+$/, "");
+    if (!parent || parent === currentDir) return;
     refreshDirectory(parent);
   };
 
@@ -7513,32 +8093,30 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
     }
   };
 
-  const handleTrackStartOffsetChange = async (value: number) => {
+  const handleSongStartOffsetChange = async (path: string, value: number) => {
     if (!track || !appId) return;
-    const normalizedOffset = clamp(value, 0, 30);
-    const nextTrack = { ...track, startOffset: normalizedOffset };
-    setTrack(nextTrack);
-    applyStartOffsetToActiveTrack(appId, normalizedOffset);
+    const startOffset = clamp(value, 0, 30);
+    const withOffset = <T extends {path: string; startOffset: number}>(song: T): T =>
+      song.path === path ? {...song, startOffset} : song;
+    setTrack({...withOffset(track), additionalTracks: track.additionalTracks?.map(withOffset)});
+    applyStartOffsetToActiveTrack(appId, startOffset, path);
     try {
-      const updated = scope === "global" ? {[assignmentKey]: await updateGlobalStartOffset(normalizedOffset)} : scope === "store" ? {[assignmentKey]: await updateStoreStartOffset(normalizedOffset)} : await updateTrackStartOffset(appId, normalizedOffset);
-      setTrack(normalizeSelection(updated) ?? nextTrack);
+      await updateSongStartOffset(assignmentKey, path, startOffset);
       window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
     } catch (error) {
-      console.error("[ThemeDeck] route start offset update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save song start truncation",
-      });
+      console.error("[ThemeDeck] song start skip update failed", error);
+      toaster.toast({title: "ThemeDeck", body: "Couldn't save start skip"});
+      void loadTrack();
     }
   };
 
-  const handleTrackLoopChange = async (value: boolean) => {
+  const handleTrackLoopChange = async (value: boolean, loopLast = false) => {
     if (!track || !appId) return;
-    const nextTrack = { ...track, loop: value };
+    const nextTrack = { ...track, loop: value, loopLast };
     setTrack(nextTrack);
-    applyLoopToActiveTrack(appId, value);
+    applyLoopToActiveTrack(appId, value, loopLast);
     try {
-      const updated = scope === "global" ? {[assignmentKey]: await updateGlobalLoop(value)} : scope === "store" ? {[assignmentKey]: await updateStoreLoop(value)} : await updateTrackLoop(appId, value);
+      const updated = scope === "global" ? {[assignmentKey]: await updateGlobalLoop(value)} : scope === "store" ? {[assignmentKey]: await updateStoreLoop(value)} : await updateTrackLoop(appId, value, loopLast);
       setTrack(normalizeSelection(updated) ?? nextTrack);
       window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
     } catch (error) {
@@ -7657,14 +8235,26 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       action
     );
   };
-  const directoryShortcuts = [
-    { label: "Home", path: "/home/deck" },
-    { label: "Music", path: "/home/deck/Music" },
-    { label: "Downloads", path: "/home/deck/Downloads" },
-    { label: "SD card", path: "/run/media/mmcblk0p1" },
-    { label: "Root", path: "/" },
-  ];
-
+  const youtubeSearchOpen = youtubeLoading || youtubeResults.length > 0;
+  const closeYouTubeSearch = () => {
+    youtubeSessionRef.current += 1;
+    stopPreview();
+    setPreviewLoadingVideoId(null);
+    setYoutubeLoading(false);
+    setYoutubeResults([]);
+    setYoutubeError("");
+    window.setTimeout(() => focusControllerElement(playlistSettingsButtonRef.current), 0);
+  };
+  // B leaves an open YouTube search first; otherwise it leaves the page.
+  const handleCancel = (event?: any) => {
+    if (!youtubeSearchOpen) {
+      navigateBack();
+      return;
+    }
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    closeYouTubeSearch();
+  };
   if (!appId) {
     return (
       <ScrollPanel>
@@ -7679,6 +8269,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
 
   return (
     <ScrollPanel>
+      <Focusable onCancelButton={youtubeSearchOpen ? handleCancel : undefined}>
       <div
         ref={pageRef}
         className="themedeck-music-picker"
@@ -7707,12 +8298,12 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
         `}</style>
         <div style={{display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12}}>
           <div style={{fontSize: 19, fontWeight: 700}}>Music for {selectionName}</div>
-          <ControllerButton onClick={navigateBack} onCancel={navigateBack}>Done</ControllerButton>
+          <ControllerButton onClick={navigateBack} onCancel={handleCancel}>Done</ControllerButton>
         </div>
         <PanelSection title="Search YouTube • Add music">
           <PanelSectionRow><div style={{display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 12}}>
             <span style={{fontSize: 12, opacity: .75}}>{track ? "Download & Add keeps your existing songs." : "Find a soundtrack, preview it, then download."}</span>
-            <ControllerButton onClick={() => setShowYouTubeSetup(!showYouTubeSetup)} onCancel={navigateBack}>{showYouTubeSetup ? "Hide setup" : "YouTube setup"}</ControllerButton>
+            <ControllerButton onClick={() => setShowYouTubeSetup(!showYouTubeSetup)} onCancel={handleCancel}>{showYouTubeSetup ? "Hide setup" : "YouTube setup"}</ControllerButton>
           </div></PanelSectionRow>
           {showYouTubeSetup && <>          <PanelSectionRow>
             <div
@@ -7747,7 +8338,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
               </div>
               {!ytDlpStatus.ready ? (
 	                  <ControllerButton
-	                    onCancel={navigateBack}
+	                    onCancel={handleCancel}
 	                  onClick={async () => {
 	                    if (ytDlpBusy) {
 	                      return;
@@ -7838,7 +8429,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 buttonRef={(element) => {
                   youtubeSearchButtonRef.current = element;
                 }}
-                onCancel={navigateBack}
+                onCancel={handleCancel}
                 onClick={() => handleYouTubeSearch()}
                 disabled={youtubeLoading || ytDlpBusy}
                 style={{ minWidth: 90 }}
@@ -8017,7 +8608,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                               youtubeActionRefs.current[`${resultIndex}:preview`] =
                                 element;
                             }}
-                            onCancel={navigateBack}
+                            onCancel={handleCancel}
                             onGamepadFocus={(event: any) =>
                               handleYouTubeResultActionFocus(result, event?.target)
                             }
@@ -8073,7 +8664,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                               youtubeActionRefs.current[`${resultIndex}:download`] =
                                 element;
                             }}
-                            onCancel={navigateBack}
+                            onCancel={handleCancel}
                             onGamepadFocus={(event: any) =>
                               handleYouTubeResultActionFocus(result, event?.target)
                             }
@@ -8133,25 +8724,28 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
           </PanelSectionRow>
         </PanelSection>
 
-        <AssignedPlaylist track={track} scope={assignmentKey} refresh={loadTrack} />
+        <AssignedPlaylist track={track} scope={assignmentKey} refresh={loadTrack} onStartOffsetChange={handleSongStartOffsetChange} />
         <Focusable flow-children="row" style={{display: "flex", gap: 8, margin: "10px 0"}}>
-          <ControllerButton onClick={() => setMusicPanel(musicPanel === "settings" ? null : "settings")} onCancel={navigateBack}>{musicPanel === "settings" ? "Hide playlist settings" : "Playlist settings"}</ControllerButton>
-          <ControllerButton onClick={() => setMusicPanel(musicPanel === "files" ? null : "files")} onCancel={navigateBack}>{musicPanel === "files" ? "Hide local files" : "Browse local files"}</ControllerButton>
-          <ControllerButton onClick={() => setMusicPanel(musicPanel === "storage" ? null : "storage")} onCancel={navigateBack}>{musicPanel === "storage" ? "Hide song storage" : "Song storage"}</ControllerButton>
+          <ControllerButton buttonRef={(element) => { playlistSettingsButtonRef.current = element; }} onClick={() => setMusicPanel(musicPanel === "settings" ? null : "settings")} onCancel={handleCancel}>{musicPanel === "settings" ? "Hide playlist settings" : "Playlist settings"}</ControllerButton>
+          <ControllerButton onClick={() => setMusicPanel(musicPanel === "files" ? null : "files")} onCancel={handleCancel}>{musicPanel === "files" ? "Hide local files" : "Browse local files"}</ControllerButton>
+          <ControllerButton onClick={() => setMusicPanel(musicPanel === "storage" ? null : "storage")} onCancel={handleCancel}>{musicPanel === "storage" ? "Hide song storage" : "Song storage"}</ControllerButton>
         </Focusable>
         {musicPanel === "storage" && <SongStorage embedded Button={ControllerButton} onClose={() => setMusicPanel(null)} onChanged={() => { handleSongStorageChanged(); void loadTrack(); }} />}
         {musicPanel === "settings" && <div className="themedeck-compact-settings" style={{padding: 12, marginTop: 8, borderRadius: 6, background: "rgba(255,255,255,.04)"}}>
           <div style={{fontSize: 14, fontWeight: 700, marginBottom: 8}}>Playlist settings</div>
           {loading ? <Spinner /> : track ? <>
             <Focusable flow-children="row" style={{display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8}}>
-              <ControllerButton onCancel={navigateBack} onClick={handleTrackPreviewToggle}>{playback.appId === appId && playback.status === "playing" ? "Pause" : "Play"}</ControllerButton>
-              <ControllerButton onCancel={navigateBack} onClick={handleRemove}>Unassign all songs</ControllerButton>
-              <DeleteAssignedSong assignment={assignmentKey} path={track.path} Button={ControllerButton} onDeleted={() => { handleSongStorageChanged(); void loadTrack(); }} />
+              <ControllerButton onCancel={handleCancel} onClick={handleTrackPreviewToggle}>{playback.appId === appId && playback.status === "playing" ? "Pause" : "Play"}</ControllerButton>
+              <ControllerButton onCancel={handleCancel} onClick={handleRemove}>Unassign all songs</ControllerButton>
+              <DeleteAssignedSong onBack={handleCancel} assignment={assignmentKey} path={track.path} Button={ControllerButton} onDeleted={() => { handleSongStorageChanged(); void loadTrack(); }} />
             </Focusable>
             <Focusable style={{display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 24px"}}>
               <SliderField className="themedeck-compact-slider" value={Math.round(track.volume * 100)} label="Volume" min={0} max={100} step={5} valueSuffix="%" showValue onChange={handleTrackVolumeChange} />
-              <SliderField className="themedeck-compact-slider" value={track.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={handleTrackStartOffsetChange} />
-              <div style={{gridColumn: "1 / -1"}}><ToggleField checked={track.loop} label="Loop playlist" onChange={handleTrackLoopChange} /></div>
+              <div style={{gridColumn: "1 / -1"}}>{!scope && track.additionalTracks?.length
+                ? <DropdownItem label="Looping" rgOptions={[{data: "all", label: "Loop playlist"}, {data: "last", label: "Loop last song"}, {data: "off", label: "Don't loop"}]}
+                    selectedOption={!track.loop ? "off" : track.loopLast ? "last" : "all"}
+                    onChange={(option) => void handleTrackLoopChange(option.data !== "off", option.data === "last")} />
+                : <ToggleField checked={track.loop} label="Loop playlist" onChange={(value: boolean) => void handleTrackLoopChange(value)} />}</div>
             </Focusable>
           </> : <div style={{fontSize: 13}}>No music selected yet.</div>}
         </div>}
@@ -8178,7 +8772,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                   buttonRef={(element) => {
                     localBrowseButtonRef.current = element;
                   }}
-                  onCancel={navigateBack}
+                  onCancel={handleCancel}
                   onClick={goUp}
                 >
                   Up
@@ -8186,7 +8780,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 {directoryShortcuts.map((shortcut) => (
                   <ControllerButton
                     key={shortcut.label}
-                    onCancel={navigateBack}
+                    onCancel={handleCancel}
                     onClick={() => refreshDirectory(shortcut.path)}
                     style={{ minWidth: "6rem", whiteSpace: "nowrap" }}
                   >
@@ -8222,7 +8816,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 {browser.dirs.map((dir) => (
                   <ControllerButton
                     key={`dir-${dir}`}
-                    onCancel={navigateBack}
+                    onCancel={handleCancel}
                     onClick={() => handleDirClick(dir)}
                     style={{
                       justifyContent: "flex-start",
@@ -8240,7 +8834,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 {audioFiles.map((file) => (
                   <ControllerButton
                     key={`file-${file}`}
-                    onCancel={navigateBack}
+                    onCancel={handleCancel}
                     onClick={() => handleFileClick(file)}
                     style={{
                       justifyContent: "flex-start",
@@ -8263,6 +8857,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
           </div>
         </div>}
       </div>
+      </Focusable>
     </ScrollPanel>
   );
 };
@@ -8290,11 +8885,9 @@ export default definePlugin(() => {
   const gamePatches = GAME_DETAIL_ROUTES.map((path) =>
     injectBridgeIntoRoute(path)
   );
-  const appMenuClassUnpatch = patchAppMenuClass();
-  // The older hooks only run when the class hook is unavailable.
-  const appMenuCreationUnpatch = appMenuClassUnpatch ? null : patchAppMenuCreation();
-  const contextMenuUnpatch = appMenuClassUnpatch ? null : patchContextMenuFocus();
-  const showContextMenuUnpatch = appMenuClassUnpatch ? null : patchShowContextMenu();
+  const appMenuCreationUnpatch = patchAppMenuCreation();
+  const contextMenuUnpatch = patchContextMenuFocus();
+  const showContextMenuUnpatch = patchShowContextMenu();
   routerHook.addRoute(
     "/themedeck/storage",
     () => <SongStorage Button={ControllerButton} onChanged={handleSongStorageChanged} />,
@@ -8336,7 +8929,6 @@ export default definePlugin(() => {
       stopAutoPlaybackCoordinator();
       stopPlayback(false, "onDismount");
       clearAudioCache();
-      appMenuClassUnpatch?.();
       appMenuCreationUnpatch?.();
       contextMenuUnpatch?.();
       showContextMenuUnpatch?.();

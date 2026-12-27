@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 
 import sys
 import tempfile
@@ -61,10 +62,37 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.remove_playlist_track("42", str(self.a))
         track = self.plugin._tracks["42"]
         self.assertEqual(track["path"], str(self.b))
-        self.assertEqual((track["volume"], track["start_offset"], track["loop"]), (0.4, 3, False))
+        self.assertEqual((track["volume"], track["start_offset"], track["loop"]), (0.4, 0.0, False))  # each song keeps its own start skip
         self.assertTrue(self.a.exists())
         await self.plugin.remove_playlist_track("42", str(self.b))
         self.assertNotIn("42", self.plugin._tracks)
+
+    async def test_loop_last_survives_reorder_add_and_is_cleared_with_loop(self):
+        await self.plugin.set_track(42, str(self.a), "a.mp3")
+        await self.plugin.set_track(42, str(self.b), "b.m4a")
+        await self.plugin.set_loop(42, True, True)
+        await self.plugin.move_playlist_track("42", str(self.b), -1)
+        await self.plugin.set_track(42, str(self.a), "a.mp3")
+        track = self.plugin._tracks["42"]
+        self.assertEqual((track["path"], track["loop"], track["loop_last"]), (str(self.b), True, True))
+        await self.plugin.set_loop(42, False, True)
+        self.assertFalse(self.plugin._tracks["42"]["loop_last"])
+
+    async def test_per_song_start_migrates_once_and_follows_its_song(self):
+        a, b = str(self.a), str(self.b)
+        legacy = {"42": {"app_id": 42, "path": a, "filename": "a.mp3", "start_offset": 1.5, "loop": True,
+                         "additional_tracks": [{"path": b, "filename": "b.m4a", "start_offset": 0.0}]}}
+        self.plugin._tracks_file.write_text(json.dumps(legacy))
+        self.plugin._load_tracks()
+        starts = lambda: {x["path"]: x["start_offset"] for x in self.plugin._playlist_entries(self.plugin._tracks["42"])}
+        self.assertEqual(starts(), {a: 1.5, b: 1.5})
+        backup = self.plugin._tracks_file.with_name("tracks.json.before-per-song")
+        self.assertEqual(json.loads(backup.read_text()), legacy)
+        await self.plugin.set_song_start_offset("42", b, 2.25)
+        await self.plugin.move_playlist_track("42", b, -1)
+        self.assertEqual(starts(), {a: 1.5, b: 2.25})
+        self.plugin._load_tracks()
+        self.assertEqual(starts(), {a: 1.5, b: 2.25})
 
     async def test_storage_protects_and_deletes_only_requested_member(self):
         await self.plugin.set_track(42, str(self.a), "a.mp3")
