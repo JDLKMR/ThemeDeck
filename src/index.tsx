@@ -28,6 +28,7 @@ import {
   beforePatch,
   DialogButton,
   GamepadButton,
+  NavEntryPositionPreferences,
 } from "@decky/ui";
 import {
   callable,
@@ -111,7 +112,6 @@ type GameOption = {
 };
 
 type BulkAssignMode = "all" | "installed" | "uninstalled";
-type YouTubeResultAction = "preview" | "download";
 
 type DirectoryListing = {
   path: string;
@@ -269,34 +269,50 @@ const findNearestScrollableParent = (element: HTMLElement): HTMLElement | null =
   return null;
 };
 
-const scrollYouTubeResultIntoView = (target: unknown) => {
-  const element = target instanceof HTMLElement ? target : null;
-  const resultCard =
-    element?.closest<HTMLElement>("[data-themedeck-youtube-result-card='true']") ??
-    element;
-  if (!resultCard) return;
-  const placeResult = () => {
-    const scroller = findNearestScrollableParent(resultCard);
-    if (!scroller) {
-      resultCard.scrollIntoView({
-        block: "center",
-        inline: "nearest",
-        behavior: "auto",
-      });
-      return;
-    }
-    const scrollerRect = scroller.getBoundingClientRect();
-    const cardRect = resultCard.getBoundingClientRect();
-    const desiredTop = Math.min(
-      Math.max(360, scroller.clientHeight * 0.62),
-      Math.max(220, scroller.clientHeight - 80)
-    );
-    scroller.scrollTop += cardRect.top - scrollerRect.top - desiredTop;
+// Steam's header and footer are drawn over the page, so "visible" to the
+// scroller is not always visible to the player.
+const STEAM_BAR_HEIGHT = 48;
+// Anything this close to either end of the page scrolls all the way there.
+const PAGE_EDGE_SNAP = 140;
+
+// The page lives in a different window than this script, so read the document
+// and window from the element and avoid `instanceof HTMLElement` checks.
+const keepFocusVisible = (page: HTMLElement) => {
+  const view = page.ownerDocument.defaultView ?? window;
+  let timers: number[] = [];
+  const clearTimers = () => timers.forEach((timer) => view.clearTimeout(timer));
+  const onFocus = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest || target === page) return;
+    const box =
+      target.closest<HTMLElement>("[data-themedeck-youtube-result-card='true']") ?? target;
+    const place = () => {
+      const scroller = findNearestScrollableParent(page);
+      if (!scroller || !box.isConnected) return;
+      const frame = scroller.getBoundingClientRect();
+      const rect = box.getBoundingClientRect();
+      const content = page.getBoundingClientRect();
+      const safeTop = Math.max(frame.top, STEAM_BAR_HEIGHT) + 8;
+      const safeBottom = Math.min(frame.bottom, view.innerHeight - STEAM_BAR_HEIGHT) - 8;
+      let top: number;
+      if (rect.top - content.top < PAGE_EDGE_SNAP) top = 0;
+      else if (content.bottom - rect.bottom < PAGE_EDGE_SNAP) top = scroller.scrollHeight - scroller.clientHeight;
+      else if (rect.top < safeTop) top = scroller.scrollTop + rect.top - safeTop;
+      else if (rect.bottom > safeBottom) top = scroller.scrollTop + rect.bottom - safeBottom;
+      else return;
+      scroller.scrollTo({ top, behavior: "smooth" });
+    };
+    // The second pass runs after Steam's own focus scrolling has settled.
+    clearTimers();
+    timers = [view.setTimeout(place, 40), view.setTimeout(place, 320)];
   };
-  placeResult();
-  window.requestAnimationFrame(placeResult);
-  window.setTimeout(placeResult, 120);
-  window.setTimeout(placeResult, 260);
+  page.addEventListener("focusin", onFocus);
+  page.addEventListener("vgp_onfocus", onFocus);
+  return () => {
+    clearTimers();
+    page.removeEventListener("focusin", onFocus);
+    page.removeEventListener("vgp_onfocus", onFocus);
+  };
 };
 
 type ControllerButtonProps = {
@@ -312,6 +328,9 @@ type ControllerButtonProps = {
   onGamepadDirection?: (event: any) => void;
   [key: string]: any;
 };
+
+// Moving sideways between columns keeps the same height (preview vs. download).
+const keepRowPosition = { navEntryPreferPosition: NavEntryPositionPreferences.MAINTAIN_Y } as any;
 
 const ControllerDialogButton = DialogButton as any;
 
@@ -373,9 +392,10 @@ const assignStoreTrack = callable<[path: string, filename: string], BackendTrack
 const deleteTrack = callable<[appId: number], RawTrackMap>("remove_track");
 const deleteGlobalTrack = callable<[], RawTrackMap>("remove_global_track");
 const deleteStoreTrack = callable<[], RawTrackMap>("remove_store_track");
-const updateTrackVolume = callable<[appId: number, volume: number], RawTrackMap>(
-  "set_volume"
-);
+const updateSongVolume = callable<
+  [key: string, path: string, volume: number],
+  RawTrackMap
+>("set_song_volume");
 const updateGlobalVolume = callable<[volume: number], BackendTrack>(
   "set_global_volume"
 );
@@ -1470,7 +1490,7 @@ const playlistForScope = (appId: number): GameTrack[] => {
     : appId === STORE_TRACK_APP_ID ? latestStoreTrackForAutoPlay : latestTracksForAutoPlay[appId];
   if (!root) return [];
   return [root, ...(root.additionalTracks ?? [])].map(item => ({...item, appId,
-    volume: root.volume, loop: root.loop, loopLast: root.loopLast, additionalTracks: undefined}));
+    loop: root.loop, loopLast: root.loopLast, additionalTracks: undefined}));
 };
 // Whether the audio element should repeat this song instead of advancing.
 const shouldRepeatSong = (list: GameTrack[], path: string | undefined, loop: boolean, loopLast?: boolean) =>
@@ -1766,16 +1786,18 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
   }
 };
 
-const applyVolumeToActiveTrack = (appId: number, volume: number) => {
+const applyVolumeToActiveTrack = (appId: number, volume: number, path: string) => {
   if (!sharedAudio) {
     return;
   }
   if (
     playbackState.appId !== appId ||
-    playbackState.status !== "playing"
+    playbackState.status !== "playing" ||
+    currentPlayingTrack?.path !== path
   ) {
     return;
   }
+  currentPlayingTrack = {...currentPlayingTrack, volume};
   sharedAudio.volume = getEffectiveTrackVolume(volume);
 };
 
@@ -1805,18 +1827,9 @@ const applyLoopToActiveTrack = (appId: number, loop: boolean, loopLast = false) 
   applyRepeat(sharedAudio, shouldRepeatSong(playlistForScope(appId), currentPlayingTrack?.path, loop, loopLast), currentPlayingTrack?.startOffset);
 };
 
-const getTrackVolumeForPlaybackState = (state: PlaybackState): number | undefined => {
-  if (state.appId === GLOBAL_AMBIENT_APP_ID) {
-    return latestGlobalTrackForAutoPlay?.volume;
-  }
-  if (state.appId === STORE_TRACK_APP_ID) {
-    return latestStoreTrackForAutoPlay?.volume;
-  }
-  if (state.appId && state.appId > 0) {
-    return latestTracksForAutoPlay[state.appId]?.volume;
-  }
-  return undefined;
-};
+const getTrackVolumeForPlaybackState = (state: PlaybackState): number | undefined =>
+  state.appId === null ? undefined
+    : playlistForScope(state.appId).find(item => item.path === state.path)?.volume;
 
 const applyMasterVolumeToActiveTrack = () => {
   if (!sharedAudio || playbackState.status !== "playing") {
@@ -3451,15 +3464,21 @@ const PlaylistPlaybackControls = () => {
   </div>;
 };
 
-const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange}: {track: GlobalTrack | null; scope: string; refresh: () => Promise<void>; onStartOffsetChange: (path: string, value: number) => void}) => {
+const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange, onVolumeChange, onPlayToggle, children}: {children?: ReactNode; track: GlobalTrack | null; scope: string; refresh: () => Promise<void>; onStartOffsetChange: (path: string, value: number) => void; onVolumeChange: (path: string, value: number) => void; onPlayToggle: (song: GlobalTrack) => void}) => {
   const [busy, setBusy] = useState(false);
+  const playback = usePlaybackStateValue();
+  const playbackScope = scope === "__global__" ? GLOBAL_AMBIENT_APP_ID : scope === "__store__" ? STORE_TRACK_APP_ID : Number(scope);
   const list = track ? [track, ...(track.additionalTracks ?? [])] : [];
   return <PanelSection title={`Assigned songs (${list.length})`}>
     <PanelSectionRow><div>
       <div style={{fontSize: 12, opacity: .7, marginBottom: 6}}>{list.length ? "New songs are added to this playlist. Use the arrows to change playback order." : "No songs yet. Search YouTube to add your first song."}</div>
     </div></PanelSectionRow>
-    {list.map((item, i) => <PanelSectionRow key={item.path}><div style={{width: "100%"}}><div style={{width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "4px 0"}}>
+    <PanelSectionRow><div style={{width: "100%"}}>{children}</div></PanelSectionRow>
+    {list.map((item, i) => <PanelSectionRow key={item.path}><div style={{width: "100%"}}><Focusable flow-children="row" style={{width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "4px 0"}}>
       <div title={item.filename} style={{flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13}}>{i + 1}. {toHumanReadableTrackName(item.filename)}</div>
+      <ControllerButton style={{minWidth: 56, width: "auto", height: 28, padding: "2px 8px", fontSize: 12}} disabled={busy}
+        aria-label={`Play or stop: ${item.filename}`} onClick={() => onPlayToggle(item)}>
+        {playback.appId === playbackScope && playback.path === item.path && playback.status === "playing" && !playback.paused ? "Stop" : "Play"}</ControllerButton>
       {list.length > 1 && <Focusable flow-children="row" style={{display: "flex", gap: 4}} >
         {([-1, 1] as const).map(direction => <ControllerButton key={direction} style={{minWidth: 30, width: 30, height: 28, padding: 0, fontSize: 14}}
           disabled={busy || (direction === -1 ? i === 0 : i === list.length - 1)}
@@ -3480,7 +3499,8 @@ const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange}: {track: 
         catch (error) { toaster.toast({title: "ThemeDeck", body: getErrorMessage(error, "Unable to remove song")}); }
         finally { setBusy(false); }
       }}>Remove</ControllerButton>
-    </div>
+    </Focusable>
+    <SliderField className="themedeck-compact-slider" value={Math.round(item.volume * 100)} label="Volume" min={0} max={100} step={5} valueSuffix="%" showValue onChange={(value: number) => onVolumeChange(item.path, value)} />
     <SliderField className="themedeck-compact-slider" value={item.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={(value: number) => onStartOffsetChange(item.path, value)} />
     </div></PanelSectionRow>)}
   </PanelSection>;
@@ -6375,7 +6395,7 @@ const Content = () => {
     const nextGlobal = { ...globalTrack, volume: normalizedVolume };
     setGlobalTrack(nextGlobal);
     latestGlobalTrackForAutoPlay = nextGlobal;
-    applyVolumeToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedVolume);
+    applyVolumeToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedVolume, globalTrack.path);
     try {
       const updated = await updateGlobalVolume(normalizedVolume);
       const normalized = normalizeGlobalTrack(updated);
@@ -6488,7 +6508,7 @@ const Content = () => {
     const nextStore = { ...storeTrack, volume: normalizedVolume };
     setStoreTrack(nextStore);
     latestStoreTrackForAutoPlay = nextStore;
-    applyVolumeToActiveTrack(STORE_TRACK_APP_ID, normalizedVolume);
+    applyVolumeToActiveTrack(STORE_TRACK_APP_ID, normalizedVolume, storeTrack.path);
     try {
       const updated = await updateStoreVolume(normalizedVolume);
       const normalized = normalizeGlobalTrack(updated);
@@ -7445,7 +7465,7 @@ const Content = () => {
               <div style={{ marginTop: "0.5rem" }}>
                 <SliderField
                   value={Math.round(globalTrack.volume * 100)}
-                  label="Volume"
+                  label={globalTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
                   min={0}
                   max={100}
                   step={5}
@@ -7544,7 +7564,7 @@ const Content = () => {
               <div style={{ marginTop: "0.5rem" }}>
                 <SliderField
                   value={Math.round(storeTrack.volume * 100)}
-                  label="Volume"
+                  label={storeTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
                   min={0}
                   max={100}
                   step={5}
@@ -7638,9 +7658,6 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
   );
   const [selectedYouTubeId, setSelectedYouTubeId] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement | null>(null);
-  const youtubeActionRefs = useRef<Record<string, HTMLElement | null>>({});
-  const youtubeSearchButtonRef = useRef<HTMLElement | null>(null);
-  const localBrowseButtonRef = useRef<HTMLElement | null>(null);
   const playlistSettingsButtonRef = useRef<HTMLElement | null>(null);
   // Bumped when the search is closed, so late search/preview responses are ignored.
   const youtubeSessionRef = useRef(0);
@@ -8074,23 +8091,34 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
     }
   };
 
-  const handleTrackVolumeChange = async (value: number) => {
+  const handleSongVolumeChange = async (path: string, value: number) => {
     if (!track || !appId) return;
-    const normalizedVolume = clamp(value / 100);
-    const nextTrack = { ...track, volume: normalizedVolume };
-    setTrack(nextTrack);
-    applyVolumeToActiveTrack(appId, normalizedVolume);
+    const volume = clamp(value / 100);
+    const withVolume = <T extends {path: string; volume: number}>(song: T): T =>
+      song.path === path ? {...song, volume} : song;
+    setTrack({...withVolume(track), additionalTracks: track.additionalTracks?.map(withVolume)});
+    applyVolumeToActiveTrack(appId, volume, path);
     try {
-      const updated = scope === "global" ? {[assignmentKey]: await updateGlobalVolume(normalizedVolume)} : scope === "store" ? {[assignmentKey]: await updateStoreVolume(normalizedVolume)} : await updateTrackVolume(appId, normalizedVolume);
-      setTrack(normalizeSelection(updated) ?? nextTrack);
+      await updateSongVolume(assignmentKey, path, volume);
       window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
     } catch (error) {
-      console.error("[ThemeDeck] route volume update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save volume",
-      });
+      console.error("[ThemeDeck] song volume update failed", error);
+      toaster.toast({title: "ThemeDeck", body: "Couldn't save volume"});
+      void loadTrack();
     }
+  };
+
+  // Preview one song, always from its start skip point.
+  const handleSongPlayToggle = (song: GlobalTrack) => {
+    if (!appId) return;
+    if (playback.appId === appId && playback.path === song.path && playback.status === "playing" && !playback.paused) {
+      stopPlayback(false, "song_preview_stop");
+      return;
+    }
+    stopPreview();
+    playlistSelections.set(appId, song.path);
+    if (sharedAudio && currentPlayingTrack?.path === song.path) sharedAudio.currentTime = 0;
+    void playTrack({...song, appId, additionalTracks: undefined}, "manual");
   };
 
   const handleSongStartOffsetChange = async (path: string, value: number) => {
@@ -8144,26 +8172,6 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       ),
     [browser.files]
   );
-  const focusYouTubeResultAction = (
-    nextIndex: number,
-    action: YouTubeResultAction
-  ) => {
-    if (!youtubeResults.length) return;
-    const normalizedIndex =
-      (nextIndex + youtubeResults.length) % youtubeResults.length;
-    setSelectedYouTubeId(youtubeResults[normalizedIndex].id);
-    window.setTimeout(() => {
-      const refKey = `${normalizedIndex}:${action}`;
-      const nextButton =
-        youtubeActionRefs.current[refKey] ??
-        document.querySelector<HTMLElement>(
-          `[data-themedeck-youtube-result-index="${normalizedIndex}"]` +
-            `[data-themedeck-youtube-action="${action}"]`
-        );
-      nextButton?.focus();
-      scrollYouTubeResultIntoView(nextButton);
-    }, 0);
-  };
   const focusControllerElement = (element: HTMLElement | null) => {
     if (!element) return;
     element.focus();
@@ -8173,68 +8181,10 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       behavior: "smooth",
     });
   };
-  const handleYouTubeResultActionFocus = (
-    result: YouTubeSearchResult,
-    target: unknown
-  ) => {
-    setSelectedYouTubeId(result.id);
-    scrollYouTubeResultIntoView(target);
-  };
-  const handleYouTubeResultActionDirection = (
-    event: any,
-    index: number,
-    action: YouTubeResultAction,
-    activate: () => void
-  ) => {
-    const button = Number(event?.detail?.button ?? event?.button);
-    if (button === GamepadButton.OK) {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      activate();
-      return;
-    }
-    if (button === GamepadButton.DIR_UP && action === "download") {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      focusYouTubeResultAction(index, "preview");
-      return;
-    }
-    if (button === GamepadButton.DIR_DOWN && action === "preview") {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      focusYouTubeResultAction(index, "download");
-      return;
-    }
-    if (
-      (button === GamepadButton.DIR_UP && action === "preview") ||
-      (button === GamepadButton.DIR_DOWN && action === "download")
-    ) {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      return;
-    }
-    if (button === GamepadButton.DIR_LEFT && index === 0) {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      focusControllerElement(youtubeSearchButtonRef.current);
-      return;
-    }
-    if (button === GamepadButton.DIR_RIGHT && index === youtubeResults.length - 1) {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      focusControllerElement(localBrowseButtonRef.current);
-      return;
-    }
-    if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT) {
-      return;
-    }
-    event?.preventDefault?.();
-    event?.stopPropagation?.();
-    focusYouTubeResultAction(
-      index + (button === GamepadButton.DIR_RIGHT ? 1 : -1),
-      action
-    );
-  };
+  useEffect(() => {
+    const page = pageRef.current;
+    return page ? keepFocusVisible(page) : undefined;
+  }, [appId]);
   const youtubeSearchOpen = youtubeLoading || youtubeResults.length > 0;
   const closeYouTubeSearch = () => {
     youtubeSessionRef.current += 1;
@@ -8411,7 +8361,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
           </PanelSectionRow>
 </>}
           <PanelSectionRow>
-            <div
+            <Focusable
+              flow-children="row"
               style={{
                 display: "grid",
                 gridTemplateColumns: "1fr auto",
@@ -8426,9 +8377,6 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 style={{ width: "100%", minWidth: 0 }}
               />
               <ControllerButton
-                buttonRef={(element) => {
-                  youtubeSearchButtonRef.current = element;
-                }}
                 onCancel={handleCancel}
                 onClick={() => handleYouTubeSearch()}
                 disabled={youtubeLoading || ytDlpBusy}
@@ -8436,7 +8384,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
               >
                 {youtubeLoading ? "Searching..." : "Search YouTube"}
               </ControllerButton>
-            </div>
+            </Focusable>
           </PanelSectionRow>
           <PanelSectionRow>
             {youtubeError ? (
@@ -8469,7 +8417,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                   gap: "0.6rem",
                 }}
               >
-                <div
+                <Focusable
+                  flow-children="grid"
                   style={{
                     width: "100%",
                     display: "grid",
@@ -8478,7 +8427,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                     gridAutoRows: youtubeResults.length ? "14.5rem" : "auto",
                   }}
                 >
-                  {youtubeResults.map((result, resultIndex) => {
+                  {youtubeResults.map((result) => {
                     const duration = formatDuration(result.duration);
                     const thumbnailUrl = `https://i.ytimg.com/vi/${encodeURIComponent(
                       result.id
@@ -8486,8 +8435,10 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                     const isCurrentlyAssigned = assignedVideoIds.has(result.id);
                     const isSelected = selectedYouTubeId === result.id;
                     return (
-                      <div
+                      <Focusable
                         key={result.id}
+                        flow-children="column"
+                        {...keepRowPosition}
                         data-themedeck-youtube-result-card="true"
                         style={{
                           borderRadius: "0.4rem",
@@ -8602,38 +8553,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                           }}
                         >
                           <ControllerButton
-                            data-themedeck-youtube-result-index={resultIndex}
-                            data-themedeck-youtube-action="preview"
-                            buttonRef={(element) => {
-                              youtubeActionRefs.current[`${resultIndex}:preview`] =
-                                element;
-                            }}
                             onCancel={handleCancel}
-                            onGamepadFocus={(event: any) =>
-                              handleYouTubeResultActionFocus(result, event?.target)
-                            }
-                            onButtonDown={(event: any) =>
-                              handleYouTubeResultActionDirection(
-                                event,
-                                resultIndex,
-                                "preview",
-                                () => {
-                                  setSelectedYouTubeId(result.id);
-                                  handleYouTubePreview(result);
-                                }
-                              )
-                            }
-                            onGamepadDirection={(event: any) =>
-                              handleYouTubeResultActionDirection(
-                                event,
-                                resultIndex,
-                                "preview",
-                                () => {
-                                  setSelectedYouTubeId(result.id);
-                                  handleYouTubePreview(result);
-                                }
-                              )
-                            }
+                            onGamepadFocus={() => setSelectedYouTubeId(result.id)}
                             onClick={() => {
                               setSelectedYouTubeId(result.id);
                               handleYouTubePreview(result);
@@ -8658,38 +8579,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                               : "Play Preview"}
                           </ControllerButton>
                           <ControllerButton
-                            data-themedeck-youtube-result-index={resultIndex}
-                            data-themedeck-youtube-action="download"
-                            buttonRef={(element) => {
-                              youtubeActionRefs.current[`${resultIndex}:download`] =
-                                element;
-                            }}
                             onCancel={handleCancel}
-                            onGamepadFocus={(event: any) =>
-                              handleYouTubeResultActionFocus(result, event?.target)
-                            }
-                            onButtonDown={(event: any) =>
-                              handleYouTubeResultActionDirection(
-                                event,
-                                resultIndex,
-                                "download",
-                                () => {
-                                  setSelectedYouTubeId(result.id);
-                                  handleYouTubeDownload(result);
-                                }
-                              )
-                            }
-                            onGamepadDirection={(event: any) =>
-                              handleYouTubeResultActionDirection(
-                                event,
-                                resultIndex,
-                                "download",
-                                () => {
-                                  setSelectedYouTubeId(result.id);
-                                  handleYouTubeDownload(result);
-                                }
-                              )
-                            }
+                            onGamepadFocus={() => setSelectedYouTubeId(result.id)}
                             onClick={() => {
                               setSelectedYouTubeId(result.id);
                               handleYouTubeDownload(result);
@@ -8710,7 +8601,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                               : track ? "Download & Add" : "Download"}
                           </ControllerButton>
                         </div>
-                      </div>
+                      </Focusable>
                     );
                   })}
                   {!youtubeResults.length && (
@@ -8718,13 +8609,13 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                       No results yet. Search for a game soundtrack above.
                     </div>
                   )}
-                </div>
+                </Focusable>
               </div>
             )}
           </PanelSectionRow>
         </PanelSection>
 
-        <AssignedPlaylist track={track} scope={assignmentKey} refresh={loadTrack} onStartOffsetChange={handleSongStartOffsetChange} />
+        <AssignedPlaylist track={track} scope={assignmentKey} refresh={loadTrack} onStartOffsetChange={handleSongStartOffsetChange} onVolumeChange={handleSongVolumeChange} onPlayToggle={handleSongPlayToggle}>
         <Focusable flow-children="row" style={{display: "flex", gap: 8, margin: "10px 0"}}>
           <ControllerButton buttonRef={(element) => { playlistSettingsButtonRef.current = element; }} onClick={() => setMusicPanel(musicPanel === "settings" ? null : "settings")} onCancel={handleCancel}>{musicPanel === "settings" ? "Hide playlist settings" : "Playlist settings"}</ControllerButton>
           <ControllerButton onClick={() => setMusicPanel(musicPanel === "files" ? null : "files")} onCancel={handleCancel}>{musicPanel === "files" ? "Hide local files" : "Browse local files"}</ControllerButton>
@@ -8740,7 +8631,6 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
               <DeleteAssignedSong onBack={handleCancel} assignment={assignmentKey} path={track.path} Button={ControllerButton} onDeleted={() => { handleSongStorageChanged(); void loadTrack(); }} />
             </Focusable>
             <Focusable style={{display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 24px"}}>
-              <SliderField className="themedeck-compact-slider" value={Math.round(track.volume * 100)} label="Volume" min={0} max={100} step={5} valueSuffix="%" showValue onChange={handleTrackVolumeChange} />
               <div style={{gridColumn: "1 / -1"}}>{!scope && track.additionalTracks?.length
                 ? <DropdownItem label="Looping" rgOptions={[{data: "all", label: "Loop playlist"}, {data: "last", label: "Loop last song"}, {data: "off", label: "Don't loop"}]}
                     selectedOption={!track.loop ? "off" : track.loopLast ? "last" : "all"}
@@ -8759,7 +8649,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 gap: "0.5rem",
               }}
             >
-              <div
+              <Focusable
+                flow-children="row"
                 style={{
                   display: "flex",
                   width: "100%",
@@ -8769,9 +8660,6 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 }}
               >
                 <ControllerButton
-                  buttonRef={(element) => {
-                    localBrowseButtonRef.current = element;
-                  }}
                   onCancel={handleCancel}
                   onClick={goUp}
                 >
@@ -8787,7 +8675,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                     {shortcut.label}
                   </ControllerButton>
                 ))}
-              </div>
+              </Focusable>
               <div
                 style={{
                   fontFamily: "monospace",
@@ -8804,7 +8692,8 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
             {browserLoading ? (
               <Spinner />
             ) : (
-              <div
+              <Focusable
+                flow-children="grid"
                 style={{
                   width: "100%",
                   display: "grid",
@@ -8852,10 +8741,11 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
                 {!browser.dirs.length && !audioFiles.length ? (
                   <div style={{ opacity: 0.6 }}>No folders or audio files here.</div>
                 ) : null}
-              </div>
+              </Focusable>
             )}
           </div>
         </div>}
+        </AssignedPlaylist>
       </div>
       </Focusable>
     </ScrollPanel>

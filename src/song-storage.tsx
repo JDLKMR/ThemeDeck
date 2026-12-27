@@ -1,5 +1,5 @@
 import { ComponentType, Fragment, useEffect, useRef, useState } from "react";
-import { Navigation, PanelSection, PanelSectionRow, ScrollPanel, Spinner } from "@decky/ui";
+import { Focusable, Navigation, PanelSection, PanelSectionRow, ScrollPanel, Spinner } from "@decky/ui";
 import { callable } from "@decky/api";
 import { getErrorMessage } from "./error-message";
 
@@ -96,26 +96,26 @@ export const SongStorage = ({ Button, onChanged, embedded = false, onClose }: { 
         {error && <p role="alert" style={{ color: "#ffb4b4", whiteSpace: "pre-wrap" }}>{error}</p>}
         {notice && <p role="status" style={{ whiteSpace: "pre-wrap" }}>{notice}</p>}
       </div></Row>
-      <Row><div ref={refreshRef} style={{ display: "flex", flexDirection: embedded ? "row" : "column", flexWrap: "wrap", gap: 6, width: "100%" }}>
+      <Row><div ref={refreshRef} style={{ width: "100%" }}><Focusable flow-children={embedded ? "grid" : "column"} style={{ display: "flex", flexDirection: embedded ? "row" : "column", flexWrap: "wrap", gap: 6 }}>
         <Button disabled={busy || !!pending} onClick={refresh} onCancel={back}>Refresh storage</Button>
         <Button disabled={!!locked || !storage} onClick={backup} onCancel={back}>{backingUp ? "Backing up songs…" : "Back up all assigned songs"}</Button>
         <Button disabled={!!locked || !storage?.files.some((file) => file.category === "previews" && !file.assignments.length)} onClick={() => setPending({ category: "previews", description: "Delete all unused cached previews? Assigned files will be kept. You can download previews again." })} onCancel={back}>Clear cached previews</Button>
         <Button disabled={!!locked || !storage?.files.some((file) => !file.assignments.length)} onClick={() => setPending({ category: "unused", description: "Permanently delete all unassigned ThemeDeck downloads and previews? Assigned songs and your own local music will be kept." })} onCancel={back}>Delete all unused files</Button>
         {!!storage?.missing_assignments.length && <Button disabled={!!locked} onClick={() => setPending({ missing: true, description: `Clear ${storage.missing_assignments.length} assignments whose files are missing? This removes broken references without deleting any files.` })} onCancel={back}>Clear missing-file assignments ({storage.missing_assignments.length})</Button>}
         {!embedded && <Button disabled={busy} onClick={back} onCancel={back}>Back</Button>}
-      </div></Row>
+      </Focusable></div></Row>
       {pending && <Row><div ref={confirmationRef} style={{ width: "100%" }}>
         <p role="alert">{pending.description}</p>
-        <div style={{ display: "flex", flexDirection: embedded ? "row" : "column", flexWrap: "wrap", gap: 6 }}>
+        <Focusable flow-children={embedded ? "grid" : "column"} style={{ display: "flex", flexDirection: embedded ? "row" : "column", flexWrap: "wrap", gap: 6 }}>
           <Button disabled={busy} onClick={() => { setPending(null); window.setTimeout(() => focusButton(refreshRef.current), 0); }} onCancel={() => setPending(null)}>Cancel</Button>
           <Button disabled={busy} onClick={confirm} onCancel={() => setPending(null)}>{busy ? "Working…" : pending.missing ? "Confirm clear assignments" : "Confirm permanent deletion"}</Button>
-        </div>
+        </Focusable>
       </div></Row>}
     </Section>
     <Section title="Files — largest first">
-      <Row><div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      <Row><Focusable flow-children="row" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         {[["all", "All"], ["downloads", "Downloads"], ["previews", "Previews"], ["unused", "Unused"]].map(([value, label]) => <Button key={value} disabled={busy || !!pending} onClick={() => { setFilter(value); setVisibleCount(30); }} onCancel={back}>{filter === value ? "✓ " : ""}{label}</Button>)}
-      </div></Row>
+      </Focusable></Row>
       <div style={embedded ? {maxHeight: 240, overflowY: "auto"} : undefined}>{busy && !storage ? <Spinner /> : entries.length === 0 ? <Row>No files in this category.</Row> : entries.slice(0, visibleCount).map((file) => <Row key={file.id}><div style={{ width: "100%", borderBottom: "1px solid #ffffff22", paddingBottom: embedded ? 6 : 12 }}>
         <div style={{ fontWeight: 600 }}>{file.name}</div>
         <div>{storageSize(file.bytes)} · {file.category === "previews" ? "Preview cache" : "Download"}</div>

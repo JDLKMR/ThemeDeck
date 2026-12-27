@@ -8,6 +8,8 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 - B closes an open YouTube search (loading or showing results) and focuses **Playlist settings**.
 - Game playlists with 2+ songs have a **Looping** menu (all / last song / off), stored as `loop_last`.
 - Start skip is per song (slider under each assigned song; `set_song_start_offset`). Repeats restart at the song's skip point. Older `tracks.json` files migrate on load (`per_song_start` marker; original copied to `tracks.json.before-per-song`).
+- Each assigned song also has its own Play/Stop button and volume slider (`set_song_volume`, `per_song_volume` marker). New songs start with the first song's volume.
+- Music chooser: native left/right controller navigation (search row, YouTube result grid, song rows, local files, song storage); focus scrolling clears the Steam header/footer; Playlist settings / Browse local files / Song storage sit under the Assigned songs subtext. JS tests and build run; needs Deck testing.
 - Build, JS tests and Python tests run; only the preexisting `tests/assignment-dates.py` failure remains. Not tested on a Deck.
 
 ## Released and verified

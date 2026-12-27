@@ -28,7 +28,7 @@ If YouTube asks for sign-in or verification, sign in to YouTube in Firefox on th
 ## Build and adjust playlists
 
 - **Add, reorder, or remove songs.** Games, global ambient music, and Store music each support playlists with no fixed song limit. Use the arrows beside a song to change its position. Removing an assignment keeps its file.
-- **Choose how a playlist plays.** Songs advance in order. Enable **Loop playlist** to start again after the last song, or disable it to play through once. For a game with two or more songs, the **Looping** menu also offers **Loop last song**, which plays through the list and then repeats only the final track. **Start skip** is set separately for each song under **Assigned songs**, applies again when that song repeats, and skips the first 0–30 seconds (in 0.25-second steps), useful for quiet intros.
+- **Choose how a playlist plays.** Songs advance in order. Enable **Loop playlist** to start again after the last song, or disable it to play through once. For a game with two or more songs, the **Looping** menu also offers **Loop last song**, which plays through the list and then repeats only the final track. Under **Assigned songs**, each song has its own **Play** button, **Volume** and **Start skip**. **Play** previews that song from its start skip. **Start skip** applies again when that song repeats, and skips the first 0–30 seconds (in 0.25-second steps), useful for quiet intros.
 - **Balance volume.** Set volume per game, ambient playlist, or Store playlist. At 100%, **Master volume override** respects those individual levels; below 100%, it plays all ThemeDeck music at the selected master level.
 
 ## Choose when music plays

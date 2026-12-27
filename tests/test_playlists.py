@@ -94,6 +94,21 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
         self.plugin._load_tracks()
         self.assertEqual(starts(), {a: 1.5, b: 2.25})
 
+    async def test_per_song_volume_migrates_and_follows_its_song(self):
+        a, b = str(self.a), str(self.b)
+        # A file already migrated for start skip, but not yet for volume.
+        self.plugin._tracks_file.write_text(json.dumps({"__global__": {
+            "path": a, "filename": "a.mp3", "volume": 0.5, "start_offset": 1, "loop": True, "per_song_start": True,
+            "additional_tracks": [{"path": b, "filename": "b.m4a", "volume": 1.0, "start_offset": 2}]}}))
+        self.plugin._load_tracks()
+        values = lambda: {x["path"]: (x["volume"], x["start_offset"])
+                          for x in self.plugin._playlist_entries(self.plugin._tracks["__global__"])}
+        self.assertEqual(values(), {a: (0.5, 1), b: (0.5, 2)})
+        await self.plugin.set_song_volume("__global__", b, 0.8)
+        await self.plugin.move_playlist_track("__global__", b, -1)
+        self.plugin._load_tracks()
+        self.assertEqual(values(), {a: (0.5, 1), b: (0.8, 2)})
+
     async def test_storage_protects_and_deletes_only_requested_member(self):
         await self.plugin.set_track(42, str(self.a), "a.mp3")
         await self.plugin.set_track(42, str(self.b), "b.m4a")
@@ -123,7 +138,8 @@ class PlaylistTests(unittest.IsolatedAsyncioTestCase):
             self.plugin._tracks[key]["volume"] = 0.4
             await self.plugin.move_playlist_track(key, str(self.b), -1)
             self.assertEqual(self.plugin._tracks[key]["path"], str(self.b))
-            self.assertEqual(self.plugin._tracks[key]["volume"], 0.4)
+            self.assertEqual({x["path"]: x["volume"] for x in self.plugin._playlist_entries(self.plugin._tracks[key])},
+                             {str(self.a): 0.4, str(self.b): 1.0})  # volume follows its song
             await self.plugin.move_playlist_track(key, str(self.b), -1)
             self.assertEqual(self.plugin._tracks[key]["path"], str(self.b))
             await self.plugin.move_playlist_track(key, str(self.b), 1)

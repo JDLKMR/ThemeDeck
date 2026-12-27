@@ -441,26 +441,30 @@ class Plugin:
 
     @staticmethod
     def _playlist_entries(track: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{k: v for k, v in track.items() if k not in ("additional_tracks", "per_song_start")},
+        return [{k: v for k, v in track.items() if k not in ("additional_tracks", "per_song_start", "per_song_volume")},
                 *track.get("additional_tracks", [])] if track.get("path") else []
 
     @staticmethod
-    def _ensure_per_song_starts(track: dict[str, Any]) -> bool:
-        """Older files applied the first song's start skip to every song; copy it once."""
-        if track.get("per_song_start"):
-            return False
-        shared = track.get("start_offset", 0.0)
-        for item in track.get("additional_tracks", []):
-            item["start_offset"] = shared
-        track["per_song_start"] = True
-        return True
+    def _ensure_per_song_settings(track: dict[str, Any]) -> bool:
+        """Older files applied the first song's values to every song; copy each once."""
+        changed = False
+        for marker, name, default in (("per_song_start", "start_offset", 0.0),
+                                      ("per_song_volume", "volume", 1.0)):
+            if track.get(marker):
+                continue
+            shared = track.get(name, default)
+            for item in track.get("additional_tracks", []):
+                item[name] = shared
+            track[marker] = True
+            changed = True
+        return changed
 
     def _append_track(self, key: str, track: dict[str, Any]) -> None:
         previous = self._tracks.get(key)
         if not previous:
-            self._tracks[key] = {**track, "per_song_start": True}
+            self._tracks[key] = {**track, "per_song_start": True, "per_song_volume": True}
             return
-        self._ensure_per_song_starts(previous)
+        self._ensure_per_song_settings(previous)
         entries = self._playlist_entries(previous)
         # Adding the same file again is harmless and does not duplicate it.
         if any(item["path"] == track["path"] for item in entries):
@@ -472,9 +476,9 @@ class Plugin:
             self._tracks.pop(key, None)
             return
         previous = self._tracks[key]
-        self._ensure_per_song_starts(previous)
+        self._ensure_per_song_settings(previous)
         self._tracks[key] = {**entries[0],
-                             **{name: previous[name] for name in ("volume", "loop", "loop_last", "per_song_start") if name in previous},
+                             **{name: previous[name] for name in ("loop", "loop_last", "per_song_start", "per_song_volume") if name in previous},
                              "additional_tracks": entries[1:]}
 
     async def move_playlist_track(self, key: str, path: str, direction: int) -> dict[str, dict[str, Any]]:
@@ -589,9 +593,7 @@ class Plugin:
         self._save_tracks()
         return self._tracks
 
-    async def set_song_start_offset(
-        self, key: str, path: str, start_offset: float
-    ) -> dict[str, dict[str, Any]]:
+    def _set_song_value(self, key: str, path: str, name: str, value: float) -> dict[str, dict[str, Any]]:
         if key not in self._tracks:
             raise ValueError("Playlist no longer exists")
         entries = self._playlist_entries(self._tracks[key])
@@ -599,8 +601,7 @@ class Plugin:
             raise ValueError("Song no longer exists in this playlist")
         previous = self._tracks.copy()
         self._keep_playlist_entries(key, [
-            {**item, "start_offset": clamp_seconds(start_offset)} if item["path"] == path else item
-            for item in entries
+            {**item, name: value} if item["path"] == path else item for item in entries
         ])
         try:
             self._save_tracks()
@@ -608,6 +609,16 @@ class Plugin:
             self._tracks = previous
             raise
         return self._tracks
+
+    async def set_song_start_offset(
+        self, key: str, path: str, start_offset: float
+    ) -> dict[str, dict[str, Any]]:
+        return self._set_song_value(key, path, "start_offset", clamp_seconds(start_offset))
+
+    async def set_song_volume(
+        self, key: str, path: str, volume: float
+    ) -> dict[str, dict[str, Any]]:
+        return self._set_song_value(key, path, "volume", clamp(volume))
 
     async def set_loop(
         self, app_id: int, loop: bool, loop_last: bool = False
@@ -1339,7 +1350,7 @@ class Plugin:
                 if "loop" not in track:
                     track["loop"] = True
                     changed = True
-                if self._ensure_per_song_starts(track):
+                if self._ensure_per_song_settings(track):
                     changed = migrated = True
             if migrated:
                 # Keep the file as it was before the first per-song rewrite.
