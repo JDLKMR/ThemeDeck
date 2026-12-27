@@ -10,6 +10,8 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 - Start skip is per song (slider under each assigned song; `set_song_start_offset`). Repeats restart at the song's skip point. Older `tracks.json` files migrate on load (`per_song_start` marker; original copied to `tracks.json.before-per-song`).
 - Each assigned song also has its own Play/Stop button and volume slider (`set_song_volume`, `per_song_volume` marker). New songs start with the first song's volume.
 - Music chooser: native left/right controller navigation (search row, YouTube result grid, song rows, local files, song storage); focus scrolling clears the Steam header/footer; Playlist settings / Browse local files / Song storage sit under the Assigned songs subtext. JS tests and build run; needs Deck testing.
+- Songs stream from a token-protected server on 127.0.0.1 (`get_audio_stream_url`), falling back to the full base64 load if the UI cannot play the URL. Tested in desktop Chromium with Local Network Access checks off (with them on, Chromium 159 blocked it from a simulated steamloopback.host); needs Deck testing.
+- Song and master volume go 0-200% (stored 0-2). Master now multiplies each song volume (was: override below 100%), capped at 200% combined. Above 100% routes through a Web Audio GainNode. Gain verified in desktop Chromium; needs Deck testing.
 - Build, JS tests and Python tests run; only the preexisting `tests/assignment-dates.py` failure remains. Not tested on a Deck.
 
 ## Released and verified

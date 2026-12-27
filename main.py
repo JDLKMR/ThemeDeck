@@ -28,6 +28,16 @@ from typing import Any
 import decky
 
 SUPPORTED_AUDIO_EXTENSIONS = {"mp3", "aac", "flac", "ogg", "wav", "m4a"}
+AUDIO_MIME_TYPES = {
+    "mp3": "audio/mpeg",
+    "aac": "audio/aac",
+    "flac": "audio/flac",
+    "ogg": "audio/ogg",
+    "wav": "audio/wav",
+    "m4a": "audio/mp4",
+}
+STREAM_CHUNK_BYTES = 64 * 1024
+MAX_VOLUME = 2.0  # 200%; the player boosts anything above 1.0
 YTDLP_RELEASE_URLS = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp",
     "https://yt-dlp.org/downloads/latest/yt-dlp",
@@ -60,6 +70,10 @@ def clamp_seconds(value: float, minimum: float = 0.0, maximum: float = 30.0) -> 
 class Plugin:
     def __init__(self) -> None:
         self._storage_lock = asyncio.Lock()
+        self._stream_lock = asyncio.Lock()
+        self._stream_server: asyncio.AbstractServer | None = None
+        self._stream_token = os.urandom(16).hex()
+        self._stream_files: dict[str, Path] = {}
         self._yt_dlp_repair_lock = asyncio.Lock()
         self._tracks: dict[str, dict[str, Any]] = {}
         self._global_track_key = "__global__"
@@ -103,6 +117,9 @@ class Plugin:
 
     async def _unload(self) -> None:
         self._stop_playback_process()
+        if self._stream_server is not None:
+            self._stream_server.close()
+            self._stream_server = None
         self._log_info("ThemeDeck backend unloaded")
 
     async def _migration(self) -> None:
@@ -557,14 +574,7 @@ class Plugin:
             raise PermissionError(f"Permission denied: {resolved}") from error
 
         suffix = resolved.suffix.lower().lstrip(".")
-        mime = {
-            "mp3": "audio/mpeg",
-            "aac": "audio/aac",
-            "flac": "audio/flac",
-            "ogg": "audio/ogg",
-            "wav": "audio/wav",
-            "m4a": "audio/mp4",
-        }.get(suffix, "application/octet-stream")
+        mime = AUDIO_MIME_TYPES.get(suffix, "application/octet-stream")
 
         encoded = base64.b64encode(data).decode("ascii")
         stats = resolved.stat()
@@ -573,13 +583,102 @@ class Plugin:
         )
         return {"data": encoded, "mime": mime, "mtime": stats.st_mtime}
 
+    async def get_audio_stream_url(self, path: str) -> dict[str, Any]:
+        """URL the player can read a song from as it plays (this device only)."""
+        resolved = Path(path).expanduser().resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Audio file not found: {resolved}")
+        if resolved.suffix.lower().lstrip(".") not in AUDIO_MIME_TYPES:
+            raise ValueError(f"Unsupported audio file: {resolved.name}")
+        async with self._stream_lock:
+            if self._stream_server is None:
+                self._stream_server = await asyncio.start_server(
+                    self._serve_audio, "127.0.0.1", 0
+                )
+        port = self._stream_server.sockets[0].getsockname()[1]
+        key = hashlib.sha256(os.fsencode(resolved)).hexdigest()[:16]
+        self._stream_files[key] = resolved
+        stats = resolved.stat()
+        url = f"http://127.0.0.1:{port}/{self._stream_token}/{key}?v={stats.st_mtime_ns}"
+        return {"url": url, "mtime": stats.st_mtime}
+
+    async def _serve_audio(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        # One request per connection. Only files handed out by
+        # get_audio_stream_url are reachable, and only with the random token.
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+            lines = head.decode("latin-1").split("\r\n")
+            method, target, _ = lines[0].split(" ", 2)
+            headers = {}
+            for line in lines[1:]:
+                name, _, value = line.partition(":")
+                headers[name.strip().lower()] = value.strip()
+            parts = target.split("?")[0].split("/")
+            path = None
+            if len(parts) == 3 and parts[1] == self._stream_token:
+                path = self._stream_files.get(parts[2])
+
+            reply = {
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Headers": "Range",
+                "Access-Control-Allow-Private-Network": "true",
+                "Connection": "close",
+            }
+            status, start, length = "200 OK", 0, 0
+            if method == "OPTIONS":
+                status = "204 No Content"
+            elif method not in ("GET", "HEAD") or path is None or not path.is_file():
+                status = "404 Not Found"
+            else:
+                size = path.stat().st_size
+                end = size - 1
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", headers.get("range", ""))
+                if match and any(match.groups()):
+                    first, last = match.groups()
+                    if first:
+                        start = int(first)
+                        end = min(int(last), end) if last else end
+                    else:
+                        start = max(0, size - int(last))
+                    status = "206 Partial Content"
+                if start > end and size:
+                    status, start = "416 Range Not Satisfiable", 0
+                    reply["Content-Range"] = f"bytes */{size}"
+                else:
+                    length = end - start + 1
+                    if status.startswith("206"):
+                        reply["Content-Range"] = f"bytes {start}-{end}/{size}"
+                    reply["Content-Type"] = AUDIO_MIME_TYPES[path.suffix.lower().lstrip(".")]
+                    reply["Accept-Ranges"] = "bytes"
+            reply["Content-Length"] = str(length)
+            header_text = "".join(f"{name}: {value}\r\n" for name, value in reply.items())
+            writer.write(f"HTTP/1.1 {status}\r\n{header_text}\r\n".encode("latin-1"))
+            await writer.drain()
+
+            if method == "GET" and length:
+                with path.open("rb") as handle:
+                    handle.seek(start)
+                    while length:
+                        chunk = handle.read(min(STREAM_CHUNK_BYTES, length))
+                        if not chunk:
+                            break
+                        writer.write(chunk)
+                        await writer.drain()
+                        length -= len(chunk)
+        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            pass  # the player routinely drops connections when it seeks or stops
+        finally:
+            writer.close()
+
     async def set_volume(
         self, app_id: int, volume: float
     ) -> dict[str, dict[str, Any]]:
         key = str(app_id)
         if key not in self._tracks:
             raise ValueError(f"No track found for app {app_id}")
-        self._tracks[key]["volume"] = clamp(volume)
+        self._tracks[key]["volume"] = clamp(volume, maximum=MAX_VOLUME)
         self._save_tracks()
         return self._tracks
 
@@ -618,7 +717,7 @@ class Plugin:
     async def set_song_volume(
         self, key: str, path: str, volume: float
     ) -> dict[str, dict[str, Any]]:
-        return self._set_song_value(key, path, "volume", clamp(volume))
+        return self._set_song_value(key, path, "volume", clamp(volume, maximum=MAX_VOLUME))
 
     async def set_loop(
         self, app_id: int, loop: bool, loop_last: bool = False
@@ -811,7 +910,7 @@ class Plugin:
     async def set_global_volume(self, volume: float) -> dict[str, Any]:
         if self._global_track_key not in self._tracks:
             raise ValueError("No global track found")
-        self._tracks[self._global_track_key]["volume"] = clamp(volume)
+        self._tracks[self._global_track_key]["volume"] = clamp(volume, maximum=MAX_VOLUME)
         self._save_tracks()
         return self._tracks[self._global_track_key]
 
@@ -868,7 +967,7 @@ class Plugin:
     async def set_store_volume(self, volume: float) -> dict[str, Any]:
         if self._store_track_key not in self._tracks:
             raise ValueError("No store track found")
-        self._tracks[self._store_track_key]["volume"] = clamp(volume)
+        self._tracks[self._store_track_key]["volume"] = clamp(volume, maximum=MAX_VOLUME)
         self._save_tracks()
         return self._tracks[self._store_track_key]
 

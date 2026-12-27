@@ -423,6 +423,7 @@ const updateStoreLoop = callable<[loop: boolean], BackendTrack>(
 );
 const listDirectory = callable<[path?: string], DirectoryListing>("list_directory");
 const loadTrackAudio = callable<[path: string], AudioPayload>("load_track_audio");
+const getAudioStreamUrl = callable<[path: string], {url: string; mtime: number}>("get_audio_stream_url");
 const searchYouTube = callable<
   [query: string, limit?: number],
   YouTubeSearchResponse
@@ -921,24 +922,67 @@ const persistNowPlayingCardWidthSetting = (value: number) =>
 const readMasterVolumeSetting = (): number => {
   const normalized = clamp(
     readNumericPreference(MASTER_VOLUME_STORAGE_KEY, 100),
-    1,
-    100
+    0,
+    200
   );
   masterVolumeRuntime = normalized / 100;
   return normalized;
 };
 
 const persistMasterVolumeSetting = (value: number) => {
-  const normalized = Math.round(clamp(value, 1, 100));
+  const normalized = Math.round(clamp(value, 0, 200));
   masterVolumeRuntime = normalized / 100;
   persistNumericPreference(MASTER_VOLUME_STORAGE_KEY, MASTER_VOLUME_EVENT, normalized);
 };
 
-const getEffectiveTrackVolume = (trackVolume: number | undefined): number => {
-  if (masterVolumeRuntime < 1) {
-    return masterVolumeRuntime;
+const MAX_VOLUME = 2;
+
+// Master volume scales each song's own volume, so their balance is kept.
+const getEffectiveTrackVolume = (trackVolume: number | undefined): number =>
+  clamp((trackVolume ?? 1) * masterVolumeRuntime, 0, MAX_VOLUME);
+
+// An audio element tops out at 100%, so anything louder goes through a Web Audio
+// gain stage. It is only set up once a song actually needs it.
+let boostContext: AudioContext | null = null;
+let boostNode: { audio: HTMLAudioElement; gain: GainNode } | null = null;
+let boostAmount = 1;
+
+const applyBoost = (audio: HTMLAudioElement) => {
+  try {
+    if (boostNode?.audio !== audio) {
+      if (boostAmount <= 1) return;
+      const context = (boostContext ??= new AudioContext());
+      // Routing audio into a suspended context would silence it, so wait.
+      if (context.state !== "running") {
+        void context.resume().then(() => {
+          if (boostContext === context && context.state === "running" && sharedAudio === audio) {
+            applyBoost(audio);
+          }
+        });
+        return;
+      }
+      const gain = context.createGain();
+      context.createMediaElementSource(audio).connect(gain);
+      gain.connect(context.destination);
+      boostNode = { audio, gain };
+    }
+    if (boostContext && boostContext.state !== "running") void boostContext.resume();
+    boostNode.gain.gain.value = boostAmount;
+  } catch (error) {
+    logClient("warning", "volume_boost_failed", { error: toErrorMessage(error) });
   }
-  return clamp(trackVolume ?? 1);
+};
+
+const setAudioVolume = (audio: HTMLAudioElement, volume: number) => {
+  audio.volume = Math.min(1, volume);
+  boostAmount = Math.max(1, volume);
+  applyBoost(audio);
+};
+
+const releaseBoost = () => {
+  boostNode = null;
+  void boostContext?.close().catch(() => {});
+  boostContext = null;
 };
 
 const subscribePlayback = (listener: (state: PlaybackState) => void) => {
@@ -968,6 +1012,8 @@ const ensureAudio = () => {
   }
   if (!sharedAudio) {
     sharedAudio = document.createElement("audio");
+    // Needed so the visualizer can capture audio streamed from the backend.
+    sharedAudio.crossOrigin = "anonymous";
     sharedAudio.loop = true;
     sharedAudio.preload = "auto";
     sharedAudio.muted = false;
@@ -1235,20 +1281,63 @@ const decodePayloadToObjectUrl = (payload: AudioPayload): string => {
   return URL.createObjectURL(blob);
 };
 
+// Streaming starts playback without moving the whole file into the UI first.
+// If Steam's UI refuses the local URL, fall back to loading the full file.
+let streamConfirmed = false;
+let streamFailures = 0;
+
+const canPlayStream = (url: string) =>
+  new Promise<boolean>((resolve) => {
+    const probe = new Audio();
+    probe.crossOrigin = "anonymous";
+    probe.preload = "metadata";
+    const finish = (ok: boolean) => {
+      window.clearTimeout(timer);
+      probe.onloadedmetadata = probe.onerror = null;
+      probe.removeAttribute("src");
+      probe.load();
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => finish(false), 1500);
+    probe.onloadedmetadata = () => finish(true);
+    probe.onerror = () => finish(false);
+    probe.src = url;
+  });
+
+const resolveStreamUrl = async (path: string) => {
+  if (!streamConfirmed && streamFailures >= 2) return null;
+  try {
+    const stream = await getAudioStreamUrl(path);
+    if (streamConfirmed || (await canPlayStream(stream.url))) {
+      streamConfirmed = true;
+      return stream;
+    }
+    streamFailures += 1;
+    logClient("warning", "audio_stream_unplayable", { path });
+  } catch (error) {
+    logClient("warning", "audio_stream_failed", { path, error: toErrorMessage(error) });
+  }
+  return null;
+};
+
+const loadAudioSource = async (path: string) => {
+  const stream = await resolveStreamUrl(path);
+  if (stream) return { objectUrl: stream.url, mtime: stream.mtime };
+  const payload = await loadTrackAudio(path);
+  if (!payload?.data) {
+    throw new Error("No audio data returned");
+  }
+  return { objectUrl: decodePayloadToObjectUrl(payload), mtime: payload.mtime ?? 0 };
+};
+
 const resolveAudioUrl = async (track: GameTrack) => {
   const cached = audioCache.get(track.path);
   if (cached) {
     return cached.objectUrl;
   }
-  const payload = await loadTrackAudio(track.path);
-  if (!payload?.data) {
-    throw new Error("No audio data returned");
-  }
-  const objectUrl = decodePayloadToObjectUrl(payload);
-  audioCache.set(track.path, {
-    objectUrl,
-    mtime: payload.mtime ?? 0,
-  });
+  const source = await loadAudioSource(track.path);
+  const objectUrl = source.objectUrl;
+  audioCache.set(track.path, source);
   for (const [path, entry] of audioCache) {
     if (audioCache.size <= 4) break;
     if (path !== track.path && entry.objectUrl !== sharedAudio?.currentSrc) revokeCacheEntry(path);
@@ -1605,7 +1694,7 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
         reason,
         path: track.path,
         volume: getEffectiveTrackVolume(track.volume),
-        trackVolume: clamp(track.volume ?? 1),
+        trackVolume: clamp(track.volume ?? 1, 0, MAX_VOLUME),
         masterVolume: masterVolumeRuntime,
         loop: track.loop !== false,
         offset,
@@ -1658,7 +1747,7 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
 
     applyRepeat(audio, shouldRepeatSong(playlistForScope(track.appId), track.path, track.loop !== false, track.loopLast), clamp(track.startOffset ?? 0, 0, 30));
     audio.muted = false;
-    audio.volume = getEffectiveTrackVolume(track.volume);
+    setAudioVolume(audio, getEffectiveTrackVolume(track.volume));
     const configuredOffset = clamp(track.startOffset ?? 0, 0, 30);
     const offset =
       typeof track.resumeTime === "number" && Number.isFinite(track.resumeTime)
@@ -1798,7 +1887,7 @@ const applyVolumeToActiveTrack = (appId: number, volume: number, path: string) =
     return;
   }
   currentPlayingTrack = {...currentPlayingTrack, volume};
-  sharedAudio.volume = getEffectiveTrackVolume(volume);
+  setAudioVolume(sharedAudio, getEffectiveTrackVolume(volume));
 };
 
 const applyStartOffsetToActiveTrack = (appId: number, startOffset: number, path: string) => {
@@ -1835,9 +1924,9 @@ const applyMasterVolumeToActiveTrack = () => {
   if (!sharedAudio || playbackState.status !== "playing") {
     return;
   }
-  sharedAudio.volume = getEffectiveTrackVolume(
+  setAudioVolume(sharedAudio, getEffectiveTrackVolume(
     getTrackVolumeForPlaybackState(playbackState)
-  );
+  ));
 };
 
 const notifyFocus = (appId: number | null) => {
@@ -3500,7 +3589,7 @@ const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange, onVolumeC
         finally { setBusy(false); }
       }}>Remove</ControllerButton>
     </Focusable>
-    <SliderField className="themedeck-compact-slider" value={Math.round(item.volume * 100)} label="Volume" min={0} max={100} step={5} valueSuffix="%" showValue onChange={(value: number) => onVolumeChange(item.path, value)} />
+    <SliderField className="themedeck-compact-slider" value={Math.round(item.volume * 100)} label="Volume" min={0} max={200} step={5} valueSuffix="%" showValue onChange={(value: number) => onVolumeChange(item.path, value)} />
     <SliderField className="themedeck-compact-slider" value={item.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={(value: number) => onStartOffsetChange(item.path, value)} />
     </div></PanelSectionRow>)}
   </PanelSection>;
@@ -3816,7 +3905,7 @@ const normalizeGlobalTrack = (
     additionalTracks: (raw.additional_tracks ?? []).map(item => normalizeGlobalTrack(item)).filter((item): item is GlobalTrack => !!item),
     path: raw.path,
     filename: raw.filename || getPathBasename(raw.path) || "Global track",
-    volume: typeof raw.volume === "number" ? clamp(raw.volume) : 1,
+    volume: typeof raw.volume === "number" ? clamp(raw.volume, 0, MAX_VOLUME) : 1,
     startOffset:
       typeof raw.start_offset === "number"
         ? clamp(raw.start_offset, 0, 30)
@@ -3847,7 +3936,7 @@ const normalizeTracks = (raw: RawTrackMap | null | undefined, updateShelves = tr
         getPathBasename(track.path) ||
         `Track ${appId}`,
       volume:
-        typeof track.volume === "number" ? clamp(track.volume) : 1,
+        typeof track.volume === "number" ? clamp(track.volume, 0, MAX_VOLUME) : 1,
       startOffset:
         typeof track.start_offset === "number"
           ? clamp(track.start_offset, 0, 30)
@@ -4733,6 +4822,7 @@ const discardPlaybackResources = (reason: string) => {
     delete (window as any).__themedeckSharedAudio;
   }
   sharedAudio = null;
+  releaseBoost();
   clearAudioCache();
 };
 
@@ -5142,7 +5232,7 @@ const useMasterVolumeSetting = (): [number, (value: number) => void] => {
       );
       setValue(
         Number.isFinite(parsed)
-          ? Math.round(clamp(parsed, 1, 100))
+          ? Math.round(clamp(parsed, 0, 200))
           : readMasterVolumeSetting()
       );
     };
@@ -5152,7 +5242,7 @@ const useMasterVolumeSetting = (): [number, (value: number) => void] => {
   }, []);
 
   const update = useCallback((next: number) => {
-    const normalized = Math.round(clamp(next, 1, 100));
+    const normalized = Math.round(clamp(next, 0, 200));
     setValue(normalized);
     persistMasterVolumeSetting(normalized);
     applyMasterVolumeToActiveTrack();
@@ -6391,7 +6481,7 @@ const Content = () => {
 
   const handleGlobalVolumeChange = async (value: number) => {
     if (!globalTrack) return;
-    const normalizedVolume = clamp(value / 100);
+    const normalizedVolume = clamp(value / 100, 0, MAX_VOLUME);
     const nextGlobal = { ...globalTrack, volume: normalizedVolume };
     setGlobalTrack(nextGlobal);
     latestGlobalTrackForAutoPlay = nextGlobal;
@@ -6504,7 +6594,7 @@ const Content = () => {
 
   const handleStoreVolumeChange = async (value: number) => {
     if (!storeTrack) return;
-    const normalizedVolume = clamp(value / 100);
+    const normalizedVolume = clamp(value / 100, 0, MAX_VOLUME);
     const nextStore = { ...storeTrack, volume: normalizedVolume };
     setStoreTrack(nextStore);
     latestStoreTrackForAutoPlay = nextStore;
@@ -7467,7 +7557,7 @@ const Content = () => {
                   value={Math.round(globalTrack.volume * 100)}
                   label={globalTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
                   min={0}
-                  max={100}
+                  max={200}
                   step={5}
                   valueSuffix="%"
                   showValue
@@ -7566,7 +7656,7 @@ const Content = () => {
                   value={Math.round(storeTrack.volume * 100)}
                   label={storeTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
                   min={0}
-                  max={100}
+                  max={200}
                   step={5}
                   valueSuffix="%"
                   showValue
@@ -7602,17 +7692,17 @@ const Content = () => {
           <div style={{ width: "100%" }}>
             <SliderField
               value={masterVolume}
-              label="Master volume override"
-              min={1}
-              max={100}
+              label="Master volume"
+              min={0}
+              max={200}
               step={1}
               valueSuffix="%"
               showValue
               onChange={setMasterVolume}
             />
             <div style={{ opacity: 0.78, fontSize: "0.84rem", marginTop: "0.35rem" }}>
-              At 100%, ThemeDeck respects each game/global/store track volume. Below
-              100%, all ThemeDeck music plays at this volume instead.
+              Scales every song's own volume. At 100%, songs play at the volume set
+              for each one. The combined level tops out at 200%.
             </div>
           </div>
         </PanelSectionRow>
@@ -8093,7 +8183,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
 
   const handleSongVolumeChange = async (path: string, value: number) => {
     if (!track || !appId) return;
-    const volume = clamp(value / 100);
+    const volume = clamp(value / 100, 0, MAX_VOLUME);
     const withVolume = <T extends {path: string; volume: number}>(song: T): T =>
       song.path === path ? {...song, volume} : song;
     setTrack({...withVolume(track), additionalTracks: track.additionalTracks?.map(withVolume)});
@@ -8817,7 +8907,7 @@ export default definePlugin(() => {
       stopLocationWatcher();
       stopSteamAppWatchers();
       stopAutoPlaybackCoordinator();
-      stopPlayback(false, "onDismount");
+      discardPlaybackResources("onDismount");
       clearAudioCache();
       appMenuCreationUnpatch?.();
       contextMenuUnpatch?.();
