@@ -6519,7 +6519,7 @@ const Content = () => {
           </div>
         </PanelSectionRow>
       </PanelSection>
-      <PanelSection title="ThemeDeck master volume">
+      <PanelSection title="General Settings">
         <PanelSectionRow>
           <div style={{ width: "100%" }}>
             <SliderField
