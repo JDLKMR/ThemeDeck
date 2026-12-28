@@ -4,6 +4,7 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 
 ## Unreleased changes (version kept at 4.2.1)
 
+- Fixed playlists restarting on the last-played song after playback ended. The remembered song is now dropped when playback stops or moves to another playlist; interrupted ambient music with a resume snapshot keeps it. Sleep acts as a pause: game and Store playlists keep their song and position, as ambient music already did. Music paused before sleep stays paused after wake, and a finished playlist starts over. Added `tests/playlist-restart.mjs`. Needs Deck testing.
 - Preferences moved from localStorage to `preferences.json` in the settings folder (existing values are migrated, then removed from the browser). Auto playback starts after they load. Older builds won't see them after a downgrade.
 - QAM: removed Global/ambient and Store-only track sections; new "Global/Ambient & Store Music" group; master volume moved to the top; Update YouTube support button styled like the others.
 - Removed the build timestamp under the plugin's title header; the panel body still shows it with the Build ID.
@@ -37,3 +38,8 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 
 - No remaining work requested for #47. If testing a full install or upgrade later, use the release ZIP and verify the installed manifest separately from frontend behavior.
 - Investigate the assignment-date test independently. A previous handoff also noted missing hover detection in Deck Shelves `ds-card` rows; this was not retested in the #47 session. Do not confuse shelf-row hover detection with the verified context-menu integration.
+
+## QAM panel opens at the top
+
+- Removed the on-open focus call that selected the Master volume slider; added `holdPanelAtTop` so the panel opens scrolled to the top. Version unchanged.
+- Verified: frontend builds; all `tests/*.mjs` pass except `app-menu-class.mjs`, which already failed before this change. Python tests not run (backend unchanged). Not yet tested on a Deck.

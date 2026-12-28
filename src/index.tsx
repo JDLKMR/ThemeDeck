@@ -43,6 +43,7 @@ import {
   CSSProperties,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -980,7 +981,26 @@ const subscribePlayback = (listener: (state: PlaybackState) => void) => {
   };
 };
 
+// Each playlist's current song. Forgotten when its playback ends, so it starts over next time.
+const playlistSelections = new Map<number, string>();
+
+// Where automatic music was when the Deck went to sleep.
+let sleepResumePoint: {appId: number; path: string; seconds: number; paused: boolean} | null = null;
+
 const notifyPlayback = (next: PlaybackState) => {
+  const previousAppId = playbackState.appId;
+  // Music interrupted by sleep, or ambient music with a resume snapshot, keeps its place.
+  const keepsPlace = previousAppId === GLOBAL_AMBIENT_APP_ID
+    ? Boolean(globalAmbientResumeSnapshot)
+    : previousAppId === sleepResumePoint?.appId;
+  if (previousAppId !== null && previousAppId !== next.appId && !keepsPlace) {
+    playlistSelections.delete(previousAppId);
+  }
+  // Once music plays again, the sleep position has been used or no longer applies.
+  if (next.appId !== null && sleepResumePoint) {
+    if (next.appId !== sleepResumePoint.appId) playlistSelections.delete(sleepResumePoint.appId);
+    sleepResumePoint = null;
+  }
   playbackState = next;
   playbackListeners.forEach((listener) => {
     try {
@@ -1558,7 +1578,6 @@ const isIgnorablePlaybackError = (error: unknown): boolean => {
 // Do not repeatedly retry an inaccessible file on every autoplay poll.
 // Assignment changes or an explicit Play action allow another attempt.
 const failedAutoPlaybackPaths = new Set<string>();
-const playlistSelections = new Map<number, string>();
 let currentPlayingTrack: GameTrack | null = null;
 let userPausedScope: number | null = null;
 let playlistTransition = false;
@@ -1630,6 +1649,11 @@ const toggleCardPlayback = async () => {
 };
 const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
   track = selectedPlaylistTrack(track);
+  const wakePoint = reason === "auto" && sleepResumePoint?.appId === track.appId &&
+    sleepResumePoint.path === track.path ? sleepResumePoint : null;
+  if (wakePoint) track = {...track, resumeTime: wakePoint.seconds};
+  // Music paused before sleep loads at its position and waits for Play.
+  const stayPaused = Boolean(wakePoint?.paused);
   userPausedScope = null;
   if (reason === "auto" && failedAutoPlaybackPaths.has(track.path)) return;
   if (reason === "manual") failedAutoPlaybackPaths.delete(track.path);
@@ -1765,7 +1789,7 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
       contextState: visualizerAudioContext?.state ?? null,
       src: nextUrl,
     });
-    await audio.play();
+    if (!stayPaused) await audio.play();
     if (offset > 0 && !seekApplied) {
       await seekAudioToOffset(audio, offset);
     }
@@ -1823,7 +1847,8 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
     window.setTimeout(() => emitProbe("play_probe_15000ms"), 15000);
     currentPlayingTrack = track;
     playlistSelections.set(track.appId, track.path);
-    notifyPlayback({ appId: track.appId, path: track.path, reason, status: "playing", paused: false });
+    if (stayPaused) userPausedScope = track.appId;
+    notifyPlayback({ appId: track.appId, path: track.path, reason, status: "playing", paused: stayPaused });
   } catch (error) {
     if (invocationId !== playInvocationCounter) {
       return;
@@ -4824,6 +4849,20 @@ const discardPlaybackResources = (reason: string) => {
   clearAudioCache();
 };
 
+// Sleep is a pause, so remember the position before the audio is discarded.
+const capturePositionForSleep = () => {
+  const appId = playbackState.appId;
+  // A finished playlist is left to start over.
+  if (playbackState.status !== "playing" || appId === null || !sharedAudio || sharedAudio.ended) return;
+  // Previews don't restart on wake.
+  if (playbackState.reason === "auto" && currentPlayingTrack) {
+    sleepResumePoint = {appId, path: currentPlayingTrack.path, seconds: sharedAudio.currentTime,
+      paused: Boolean(playbackState.paused)};
+  }
+  // Ambient music resumes regardless of the interruption preference, without counting time asleep.
+  if (appId === GLOBAL_AMBIENT_APP_ID) captureGlobalAmbientResumeSnapshot("pause");
+};
+
 const handleSystemSuspend = () => {
   systemSuspending = true;
   systemLifecycleGeneration += 1;
@@ -4831,14 +4870,7 @@ const handleSystemSuspend = () => {
     playbackAppId: playbackState.appId,
     playbackStatus: playbackState.status,
   });
-  if (
-    playbackState.appId === GLOBAL_AMBIENT_APP_ID &&
-    playbackState.status === "playing"
-  ) {
-    // Sleep is a pause regardless of the normal interruption preference. This
-    // preserves the ambient position without counting time spent asleep.
-    captureGlobalAmbientResumeSnapshot("pause");
-  }
+  capturePositionForSleep();
   discardPlaybackResources("system_suspend");
 };
 
@@ -4849,12 +4881,7 @@ const handleSystemResume = async () => {
   // A suspend callback can be missed during a Steam UI reload. Capture any
   // surviving position before throwing away browser media objects that may no
   // longer be usable after wake.
-  if (
-    playbackState.appId === GLOBAL_AMBIENT_APP_ID &&
-    playbackState.status === "playing"
-  ) {
-    captureGlobalAmbientResumeSnapshot("pause");
-  }
+  capturePositionForSleep();
   systemSuspending = true;
   discardPlaybackResources("system_resume_reset");
   systemSuspending = false;
@@ -5382,6 +5409,23 @@ const useNowPlayingCardSettings = (): [
   return [settings, update];
 };
 
+
+/** Puts the panel at the top now, and again the moment anything scrolls it while
+ *  it settles. A scroll event arrives before that position is drawn. */
+function holdPanelAtTop(from: Element | null): () => void {
+  const parents: Element[] = [];
+  for (let el = from?.parentElement; el; el = el.parentElement) parents.push(el);
+  const toTop = () => parents.forEach((el) => { if (el.scrollTop > 0) el.scrollTop = 0; });
+  const stop = () => parents.forEach((el) => el.removeEventListener("scroll", toTop));
+  toTop();
+  parents.forEach((el) => el.addEventListener("scroll", toTop));
+  const timers = [50, 150, 350].map((ms) => setTimeout(toTop, ms));
+  timers.push(setTimeout(stop, 400));
+  return () => {
+    timers.forEach(clearTimeout);
+    stop();
+  };
+}
 
 const Content = () => {
   const {
@@ -6442,15 +6486,8 @@ const Content = () => {
     setTracks,
   ]);
 
-  useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      focusFirstInteractiveElement(
-        pageRef.current,
-        "button, [role='button'], [role='radio'], input, textarea, select, [tabindex]:not([tabindex='-1'])"
-      );
-    }, 0);
-    return () => window.clearTimeout(timeoutId);
-  }, []);
+  // Open the panel at the top before it's painted. Nothing is focused.
+  useLayoutEffect(() => holdPanelAtTop(pageRef.current), []);
 
   return (
     <ScrollPanel>
