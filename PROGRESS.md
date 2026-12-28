@@ -4,6 +4,11 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 
 ## Unreleased changes (version kept at 4.2.1)
 
+- Preferences moved from localStorage to `preferences.json` in the settings folder (existing values are migrated, then removed from the browser). Auto playback starts after they load. Older builds won't see them after a downgrade.
+- QAM: removed Global/ambient and Store-only track sections; new "Global/Ambient & Store Music" group; master volume moved to the top; Update YouTube support button styled like the others.
+- Removed the build timestamp under the plugin's title header; the panel body still shows it with the Build ID.
+- Quick Access panel: raw `<button>`s replaced with `ControllerButton` so a controller can reach them; Error log & diagnostics moved to the bottom. Needs Deck testing.
+- Leaving a game's ThemeDeck music page stops its song previews (assigned song Play and YouTube), including ones still loading. The Global and Store music pages now do the same. Build and a temporary simulation pass; needs Deck testing.
 - Context menu entry renamed to **Choose Music...**; launch finish fallback is 6 s; start skip sliders step by 0.25 s.
 - B closes an open YouTube search (loading or showing results) and focuses **Playlist settings**.
 - Game playlists with 2+ songs have a **Looping** menu (all / last song / off), stored as `loop_last`.
@@ -12,6 +17,7 @@ Read `AGENTS.md` for project conventions, remote access, and release instruction
 - Music chooser: native left/right controller navigation (search row, YouTube result grid, song rows, local files, song storage); focus scrolling clears the Steam header/footer; Playlist settings / Browse local files / Song storage sit under the Assigned songs subtext. JS tests and build run; needs Deck testing.
 - Songs stream from a token-protected server on 127.0.0.1 (`get_audio_stream_url`), falling back to the full base64 load if the UI cannot play the URL. Tested in desktop Chromium with Local Network Access checks off (with them on, Chromium 159 blocked it from a simulated steamloopback.host); needs Deck testing.
 - Song and master volume go 0-200% (stored 0-2). Master now multiplies each song volume (was: override below 100%), capped at 200% combined. Above 100% routes through a Web Audio GainNode. Gain verified in desktop Chromium; needs Deck testing.
+- Start skip limit raised from 30 s to 60 s (frontend `MAX_START_SKIP`, backend `clamp_seconds`).
 - Build, JS tests and Python tests run; only the preexisting `tests/assignment-dates.py` failure remains. Not tested on a Deck.
 
 ## Released and verified

@@ -4,8 +4,9 @@ Read this file and `PROGRESS.md` at the start of each session. At the end, updat
 
 ## Architecture and coding rules
 
-- ThemeDeck is a Decky Loader plugin. `src/index.tsx` is the Steam UI frontend; `main.py` is the Python backend. On Deck, assignments live in `/home/deck/homebrew/settings/ThemeDeck/tracks.json`; frontend preferences use `themedeck:*` keys in SharedJSContext localStorage. Preserve existing user settings and assignments.
+- ThemeDeck is a Decky Loader plugin. `src/index.tsx` is the Steam UI frontend; `main.py` is the Python backend. On Deck, assignments live in `/home/deck/homebrew/settings/ThemeDeck/tracks.json`; frontend preferences are `themedeck:*` keys in `preferences.json` in the same folder, read and written through `src/preferences.ts` (older localStorage values are moved there on load). Do not add browser storage. Preserve existing user settings and assignments.
 - Use `getRouterPath()` for Steam routes; Big Picture’s browser pathname can stay `/index.html`. Hover detection uses `startHoverPlaybackWatcher`, `tileAppIdFromElement`, and `isHoverPlaybackRoute`. Hover music is opt-in (`themedeck:hoverPlay`); `themedeck:hoverShowNowPlaying` defaults on. Shared playback is available at `window.__themedeckSharedAudio`.
+- For clickable controls use `ControllerButton` (or Decky components), not raw `<button>`: Steam controller navigation skips plain HTML buttons.
 - Keep Deck Shelves optional (`src/deck-shelves.ts`). Game context-menu patches must coexist with Steam and other plugins, use the selected game’s app ID, and clean up on unload. In `patchAppMenuCreation`, current clients insert a sibling after `BuildManageSubmenu`; older clients retain the render fallback. The user-facing order is **Manage → Choose Music... → Properties...**; other plugins can add intervening entries. Check Home Start, Library Start, and game-page gear separately.
 - Do not commit incidental `.baseline/`, staging directories, downloaded media, vendored local tools, or release ZIPs with source changes.
 

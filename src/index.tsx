@@ -51,13 +51,13 @@ import {
   FaMusic,
   FaPause,
   FaPlay,
-  FaTrash,
   FaStepBackward,
   FaStepForward,
 } from "react-icons/fa";
 import { startDeckShelvesIntegration, updateShelfAssignments } from "./deck-shelves";
 import { spectrumHeights, smoothHeights } from "./visualizer";
 import { BUILD_ID, BUILD_LABEL } from "./build-info";
+import { loadPreferences, preferenceStore } from "./preferences";
 import { getErrorMessage } from "./error-message";
 import { SongStorage, DeleteAssignedSong } from "./song-storage";
 
@@ -396,12 +396,6 @@ const updateSongVolume = callable<
   [key: string, path: string, volume: number],
   RawTrackMap
 >("set_song_volume");
-const updateGlobalVolume = callable<[volume: number], BackendTrack>(
-  "set_global_volume"
-);
-const updateStoreVolume = callable<[volume: number], BackendTrack>(
-  "set_store_volume"
-);
 const updateSongStartOffset = callable<
   [key: string, path: string, startOffset: number],
   RawTrackMap
@@ -409,14 +403,8 @@ const updateSongStartOffset = callable<
 const updateTrackLoop = callable<[appId: number, loop: boolean, loopLast: boolean], RawTrackMap>(
   "set_loop"
 );
-const updateGlobalStartOffset = callable<[startOffset: number], BackendTrack>(
-  "set_global_start_offset"
-);
 const updateGlobalLoop = callable<[loop: boolean], BackendTrack>(
   "set_global_loop"
-);
-const updateStoreStartOffset = callable<[startOffset: number], BackendTrack>(
-  "set_store_start_offset"
 );
 const updateStoreLoop = callable<[loop: boolean], BackendTrack>(
   "set_store_loop"
@@ -652,7 +640,7 @@ const copyTextToClipboard = async (text: string): Promise<boolean> => {
 
 const readPreference = (key: string, fallback = true): boolean => {
   try {
-    const raw = window.localStorage?.getItem(key);
+    const raw = preferenceStore.getItem(key);
     if (raw === null) {
       return fallback;
     }
@@ -665,7 +653,7 @@ const readPreference = (key: string, fallback = true): boolean => {
 
 const persistPreference = (key: string, event: string, value: boolean) => {
   try {
-    window.localStorage?.setItem(key, value ? "true" : "false");
+    preferenceStore.setItem(key, value ? "true" : "false");
   } catch (error) {
     console.error("[ThemeDeck] unable to store preference", { key, error });
   }
@@ -767,7 +755,7 @@ const parseLaunchStopMode = (value: unknown): LaunchStopMode => {
 
 const readLaunchStopModeSetting = (): LaunchStopMode => {
   try {
-    const raw = window.localStorage?.getItem(LAUNCH_STOP_MODE_STORAGE_KEY);
+    const raw = preferenceStore.getItem(LAUNCH_STOP_MODE_STORAGE_KEY);
     const parsed = parseLaunchStopMode(raw);
     launchStopModeRuntime = parsed;
     return parsed;
@@ -781,7 +769,7 @@ const persistLaunchStopModeSetting = (value: LaunchStopMode) => {
   const normalized = parseLaunchStopMode(value);
   launchStopModeRuntime = normalized;
   try {
-    window.localStorage?.setItem(LAUNCH_STOP_MODE_STORAGE_KEY, normalized);
+    preferenceStore.setItem(LAUNCH_STOP_MODE_STORAGE_KEY, normalized);
   } catch (error) {
     console.error("[ThemeDeck] unable to store launch stop mode", error);
   }
@@ -796,7 +784,7 @@ const getLaunchStopModeRuntime = (): LaunchStopMode => launchStopModeRuntime;
 
 const readAmbientInterruptionModeSetting = (): AmbientInterruptionMode => {
   try {
-    const raw = window.localStorage?.getItem(AMBIENT_INTERRUPTION_MODE_STORAGE_KEY);
+    const raw = preferenceStore.getItem(AMBIENT_INTERRUPTION_MODE_STORAGE_KEY);
     const parsed = parseAmbientInterruptionMode(raw);
     ambientInterruptionModeRuntime = parsed;
     return parsed;
@@ -810,7 +798,7 @@ const persistAmbientInterruptionModeSetting = (value: AmbientInterruptionMode) =
   const normalized = parseAmbientInterruptionMode(value);
   ambientInterruptionModeRuntime = normalized;
   try {
-    window.localStorage?.setItem(AMBIENT_INTERRUPTION_MODE_STORAGE_KEY, normalized);
+    preferenceStore.setItem(AMBIENT_INTERRUPTION_MODE_STORAGE_KEY, normalized);
   } catch (error) {
     console.error("[ThemeDeck] unable to store ambient interruption mode", error);
   }
@@ -838,7 +826,7 @@ const parseNowPlayingCardAnchor = (value: unknown): NowPlayingCardAnchor => {
 
 const readNumericPreference = (key: string, fallback: number): number => {
   try {
-    const raw = window.localStorage?.getItem(key);
+    const raw = preferenceStore.getItem(key);
     if (raw === null) {
       return fallback;
     }
@@ -852,7 +840,7 @@ const readNumericPreference = (key: string, fallback: number): number => {
 
 const persistNumericPreference = (key: string, event: string, value: number) => {
   try {
-    window.localStorage?.setItem(key, String(value));
+    preferenceStore.setItem(key, String(value));
   } catch (error) {
     console.error("[ThemeDeck] unable to store numeric preference", { key, error });
   }
@@ -871,7 +859,7 @@ const persistNowPlayingCardEnabledSetting = (value: boolean) =>
 
 const readNowPlayingCardAnchorSetting = (): NowPlayingCardAnchor => {
   try {
-    const raw = window.localStorage?.getItem(NOW_PLAYING_CARD_ANCHOR_STORAGE_KEY);
+    const raw = preferenceStore.getItem(NOW_PLAYING_CARD_ANCHOR_STORAGE_KEY);
     return parseNowPlayingCardAnchor(raw);
   } catch (error) {
     console.error("[ThemeDeck] unable to read now playing anchor", error);
@@ -882,7 +870,7 @@ const readNowPlayingCardAnchorSetting = (): NowPlayingCardAnchor => {
 const persistNowPlayingCardAnchorSetting = (value: NowPlayingCardAnchor) => {
   const normalized = parseNowPlayingCardAnchor(value);
   try {
-    window.localStorage?.setItem(NOW_PLAYING_CARD_ANCHOR_STORAGE_KEY, normalized);
+    preferenceStore.setItem(NOW_PLAYING_CARD_ANCHOR_STORAGE_KEY, normalized);
   } catch (error) {
     console.error("[ThemeDeck] unable to store now playing anchor", error);
   }
@@ -1678,7 +1666,7 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
       if (sameTrack) {
         return;
       }
-      const configuredOffset = clamp(track.startOffset ?? 0, 0, 30);
+      const configuredOffset = clamp(track.startOffset ?? 0, 0, MAX_START_SKIP);
       const offset =
         typeof track.resumeTime === "number" && Number.isFinite(track.resumeTime)
           ? Math.max(0, track.resumeTime)
@@ -1745,10 +1733,10 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
       }
     }
 
-    applyRepeat(audio, shouldRepeatSong(playlistForScope(track.appId), track.path, track.loop !== false, track.loopLast), clamp(track.startOffset ?? 0, 0, 30));
+    applyRepeat(audio, shouldRepeatSong(playlistForScope(track.appId), track.path, track.loop !== false, track.loopLast), clamp(track.startOffset ?? 0, 0, MAX_START_SKIP));
     audio.muted = false;
     setAudioVolume(audio, getEffectiveTrackVolume(track.volume));
-    const configuredOffset = clamp(track.startOffset ?? 0, 0, 30);
+    const configuredOffset = clamp(track.startOffset ?? 0, 0, MAX_START_SKIP);
     const offset =
       typeof track.resumeTime === "number" && Number.isFinite(track.resumeTime)
         ? Math.max(0, track.resumeTime)
@@ -1875,6 +1863,14 @@ const playTrack = async (track: GameTrack, reason: PlaybackReason) => {
   }
 };
 
+// Stops a song preview (manual playback) belonging to one music page. Automatic music is left alone.
+const stopPagePreview = (appId: number) => {
+  if (playbackState.appId !== appId || playbackState.reason !== "manual") return;
+  ++playInvocationCounter;
+  playInFlightSignature = null;
+  stopPlayback(false, "left_music_page");
+};
+
 const applyVolumeToActiveTrack = (appId: number, volume: number, path: string) => {
   if (!sharedAudio) {
     return;
@@ -1900,7 +1896,7 @@ const applyStartOffsetToActiveTrack = (appId: number, startOffset: number, path:
   currentPlayingTrack = {...currentPlayingTrack, startOffset};
   applyRepeat(sharedAudio, sharedAudio.loop || Boolean(sharedAudio.dataset.themedeckRepeatFrom), startOffset);
   try {
-    sharedAudio.currentTime = clamp(startOffset, 0, 30);
+    sharedAudio.currentTime = clamp(startOffset, 0, MAX_START_SKIP);
   } catch (_ignored) {
     // no-op
   }
@@ -3590,7 +3586,7 @@ const AssignedPlaylist = ({track, scope, refresh, onStartOffsetChange, onVolumeC
       }}>Remove</ControllerButton>
     </Focusable>
     <SliderField className="themedeck-compact-slider" value={Math.round(item.volume * 100)} label="Volume" min={0} max={200} step={5} valueSuffix="%" showValue onChange={(value: number) => onVolumeChange(item.path, value)} />
-    <SliderField className="themedeck-compact-slider" value={item.startOffset} label="Start skip" min={0} max={30} step={0.25} valueSuffix="s" showValue onChange={(value: number) => onStartOffsetChange(item.path, value)} />
+    <SliderField className="themedeck-compact-slider" value={item.startOffset} label="Start skip" min={0} max={MAX_START_SKIP} step={0.25} valueSuffix="s" showValue onChange={(value: number) => onStartOffsetChange(item.path, value)} />
     </div></PanelSectionRow>)}
   </PanelSection>;
 };
@@ -3766,6 +3762,7 @@ const MarqueeText = ({ text }: { text: string }) => {
   );
 };
 
+const MAX_START_SKIP = 60; // seconds; main.py enforces the same limit
 const clamp = (value: number, min = 0, max = 1) =>
   Math.min(max, Math.max(min, value));
 
@@ -3908,7 +3905,7 @@ const normalizeGlobalTrack = (
     volume: typeof raw.volume === "number" ? clamp(raw.volume, 0, MAX_VOLUME) : 1,
     startOffset:
       typeof raw.start_offset === "number"
-        ? clamp(raw.start_offset, 0, 30)
+        ? clamp(raw.start_offset, 0, MAX_START_SKIP)
         : 0,
     loop: raw.loop !== false,
   };
@@ -3939,7 +3936,7 @@ const normalizeTracks = (raw: RawTrackMap | null | undefined, updateShelves = tr
         typeof track.volume === "number" ? clamp(track.volume, 0, MAX_VOLUME) : 1,
       startOffset:
         typeof track.start_offset === "number"
-          ? clamp(track.start_offset, 0, 30)
+          ? clamp(track.start_offset, 0, MAX_START_SKIP)
           : 0,
       loop: track.loop !== false,
       loopLast: track.loop_last === true,
@@ -4692,6 +4689,7 @@ const applyAutoPlaybackFromContext = () => {
 };
 
 const scheduleAutoPlaybackFromContext = () => {
+  if (!autoPlaybackStarted) return;
   if (autoPlaybackTick) {
     window.clearTimeout(autoPlaybackTick);
   }
@@ -5022,8 +5020,6 @@ const stopAutoPlaybackCoordinator = () => {
 
 const useTrackState = (options?: { silent?: boolean }) => {
   const [tracks, setTracks] = useState<TrackMap>({});
-  const [globalTrack, setGlobalTrack] = useState<GlobalTrack | null>(null);
-  const [storeTrack, setStoreTrack] = useState<StoreTrack | null>(null);
   const [loadingTracks, setLoadingTracks] = useState(true);
   const silent = options?.silent ?? false;
 
@@ -5038,8 +5034,6 @@ const useTrackState = (options?: { silent?: boolean }) => {
       const normalizedGlobal = normalizeGlobalTrack(globalData);
       const normalizedStore = normalizeGlobalTrack(storeData);
       setTracks(normalizedTracks);
-      setGlobalTrack(normalizedGlobal);
-      setStoreTrack(normalizedStore);
       latestTracksForAutoPlay = normalizedTracks;
       latestGlobalTrackForAutoPlay = normalizedGlobal;
       latestStoreTrackForAutoPlay = normalizedStore;
@@ -5074,10 +5068,6 @@ const useTrackState = (options?: { silent?: boolean }) => {
   return {
     tracks,
     setTracks,
-    globalTrack,
-    setGlobalTrack,
-    storeTrack,
-    setStoreTrack,
     loadingTracks,
     refreshTracks,
   };
@@ -5397,10 +5387,6 @@ const Content = () => {
   const {
     tracks,
     setTracks,
-    globalTrack,
-    setGlobalTrack,
-    storeTrack,
-    setStoreTrack,
   } = useTrackState();
   const [library, setLibrary] = useState<GameOption[]>([]);
   const [installedLibraryAppIds, setInstalledLibraryAppIds] = useState<Set<number>>(
@@ -5458,7 +5444,6 @@ const Content = () => {
   const missingNameAttemptsRef = useRef<Map<number, number>>(new Map());
   const resolvingMissingNameIdsRef = useRef<Set<number>>(new Set());
   const [missingResolveInFlightCount, setMissingResolveInFlightCount] = useState(0);
-  const playback = usePlaybackStateValue();
   const pageRef = useRef<HTMLDivElement | null>(null);
   const getGameName = useCallback(
     (appId: number) => {
@@ -6457,234 +6442,6 @@ const Content = () => {
     setTracks,
   ]);
 
-  const handleGlobalPreviewToggle = () => {
-    if (!globalTrack) return;
-    if (
-      playback.appId === GLOBAL_AMBIENT_APP_ID &&
-      playback.status === "playing"
-    ) {
-      stopPlayback(false, "handleGlobalPreviewToggle_manualPause");
-      return;
-    }
-    playTrack(
-      {
-        appId: GLOBAL_AMBIENT_APP_ID,
-        path: globalTrack.path,
-        filename: globalTrack.filename,
-        volume: globalTrack.volume,
-        startOffset: globalTrack.startOffset,
-        loop: globalTrack.loop,
-      },
-      "manual"
-    );
-  };
-
-  const handleGlobalVolumeChange = async (value: number) => {
-    if (!globalTrack) return;
-    const normalizedVolume = clamp(value / 100, 0, MAX_VOLUME);
-    const nextGlobal = { ...globalTrack, volume: normalizedVolume };
-    setGlobalTrack(nextGlobal);
-    latestGlobalTrackForAutoPlay = nextGlobal;
-    applyVolumeToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedVolume, globalTrack.path);
-    try {
-      const updated = await updateGlobalVolume(normalizedVolume);
-      const normalized = normalizeGlobalTrack(updated);
-      setGlobalTrack(normalized);
-      latestGlobalTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] global volume update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save global track volume",
-      });
-    }
-  };
-
-  const handleGlobalStartOffsetChange = async (value: number) => {
-    if (!globalTrack) return;
-    const normalizedOffset = clamp(value, 0, 30);
-    const nextGlobal = { ...globalTrack, startOffset: normalizedOffset };
-    setGlobalTrack(nextGlobal);
-    latestGlobalTrackForAutoPlay = nextGlobal;
-    applyStartOffsetToActiveTrack(GLOBAL_AMBIENT_APP_ID, normalizedOffset, globalTrack.path);
-    try {
-      const updated = await updateGlobalStartOffset(normalizedOffset);
-      const normalized = normalizeGlobalTrack(updated);
-      setGlobalTrack(normalized);
-      latestGlobalTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] global start offset update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save global song start truncation",
-      });
-    }
-  };
-
-  const handleGlobalLoopChange = async (value: boolean) => {
-    if (!globalTrack) return;
-    const nextGlobal = { ...globalTrack, loop: value };
-    setGlobalTrack(nextGlobal);
-    latestGlobalTrackForAutoPlay = nextGlobal;
-    applyLoopToActiveTrack(GLOBAL_AMBIENT_APP_ID, value);
-    try {
-      const updated = await updateGlobalLoop(value);
-      const normalized = normalizeGlobalTrack(updated);
-      setGlobalTrack(normalized);
-      latestGlobalTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] global loop update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save global track loop setting",
-      });
-    }
-  };
-
-  const handleRemoveGlobalTrack = async () => {
-    if (!globalTrack) return;
-    try {
-      const removedPath = globalTrack.path;
-      const updated = await deleteGlobalTrack();
-      const normalized = normalizeTracks(updated);
-      setTracks(normalized);
-      setGlobalTrack(null);
-      latestTracksForAutoPlay = normalized;
-      latestGlobalTrackForAutoPlay = null;
-      clearGlobalAmbientResumeSnapshot();
-      clearAudioCache(removedPath);
-      if (playback.appId === GLOBAL_AMBIENT_APP_ID) {
-        stopPlayback(true, "handleRemoveGlobalTrack");
-      }
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] remove global track failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Failed to remove global track",
-      });
-    }
-  };
-
-  const handleStorePreviewToggle = () => {
-    if (!storeTrack) return;
-    if (playback.appId === STORE_TRACK_APP_ID && playback.status === "playing") {
-      stopPlayback(false, "handleStorePreviewToggle_manualPause");
-      return;
-    }
-    playTrack(
-      {
-        appId: STORE_TRACK_APP_ID,
-        path: storeTrack.path,
-        filename: storeTrack.filename,
-        volume: storeTrack.volume,
-        startOffset: storeTrack.startOffset,
-        loop: storeTrack.loop,
-      },
-      "manual"
-    );
-  };
-
-  const handleStoreVolumeChange = async (value: number) => {
-    if (!storeTrack) return;
-    const normalizedVolume = clamp(value / 100, 0, MAX_VOLUME);
-    const nextStore = { ...storeTrack, volume: normalizedVolume };
-    setStoreTrack(nextStore);
-    latestStoreTrackForAutoPlay = nextStore;
-    applyVolumeToActiveTrack(STORE_TRACK_APP_ID, normalizedVolume, storeTrack.path);
-    try {
-      const updated = await updateStoreVolume(normalizedVolume);
-      const normalized = normalizeGlobalTrack(updated);
-      setStoreTrack(normalized);
-      latestStoreTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] store volume update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save store track volume",
-      });
-    }
-  };
-
-  const handleStoreStartOffsetChange = async (value: number) => {
-    if (!storeTrack) return;
-    const normalizedOffset = clamp(value, 0, 30);
-    const nextStore = { ...storeTrack, startOffset: normalizedOffset };
-    setStoreTrack(nextStore);
-    latestStoreTrackForAutoPlay = nextStore;
-    applyStartOffsetToActiveTrack(STORE_TRACK_APP_ID, normalizedOffset, storeTrack.path);
-    try {
-      const updated = await updateStoreStartOffset(normalizedOffset);
-      const normalized = normalizeGlobalTrack(updated);
-      setStoreTrack(normalized);
-      latestStoreTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] store start offset update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save store song start truncation",
-      });
-    }
-  };
-
-  const handleStoreLoopChange = async (value: boolean) => {
-    if (!storeTrack) return;
-    const nextStore = { ...storeTrack, loop: value };
-    setStoreTrack(nextStore);
-    latestStoreTrackForAutoPlay = nextStore;
-    applyLoopToActiveTrack(STORE_TRACK_APP_ID, value);
-    try {
-      const updated = await updateStoreLoop(value);
-      const normalized = normalizeGlobalTrack(updated);
-      setStoreTrack(normalized);
-      latestStoreTrackForAutoPlay = normalized;
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] store loop update failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Couldn't save store track loop setting",
-      });
-    }
-  };
-
-  const handleRemoveStoreTrack = async () => {
-    if (!storeTrack) return;
-    try {
-      const removedPath = storeTrack.path;
-      const updated = await deleteStoreTrack();
-      const normalized = normalizeTracks(updated);
-      setTracks(normalized);
-      setStoreTrack(null);
-      latestTracksForAutoPlay = normalized;
-      latestStoreTrackForAutoPlay = null;
-      clearAudioCache(removedPath);
-      if (playback.appId === STORE_TRACK_APP_ID) {
-        stopPlayback(true, "handleRemoveStoreTrack");
-      }
-      window.dispatchEvent(new Event(TRACKS_UPDATED_EVENT));
-      scheduleAutoPlaybackFromContext();
-    } catch (error) {
-      console.error("[ThemeDeck] remove store track failed", error);
-      toaster.toast({
-        title: "ThemeDeck",
-        body: "Failed to remove store track",
-      });
-    }
-  };
-
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       focusFirstInteractiveElement(
@@ -6762,123 +6519,27 @@ const Content = () => {
           </div>
         </PanelSectionRow>
       </PanelSection>
-      <PanelSection title="Error log & diagnostics">
+      <PanelSection title="ThemeDeck master volume">
         <PanelSectionRow>
-          <div
-            style={{
-              width: "100%",
-              display: "flex",
-              flexDirection: "column",
-              gap: "0.45rem",
-            }}
-          >
-            <div style={{ opacity: 0.85, fontSize: "0.86rem" }}>
-              If anything fails, copy or save the full error log and send it with
-              your report. It includes the ThemeDeck debug log, build details,
-              environment info, and YouTube support paths.
+          <div style={{ width: "100%" }}>
+            <SliderField
+              value={masterVolume}
+              label="Master volume"
+              min={0}
+              max={200}
+              step={1}
+              valueSuffix="%"
+              showValue
+              onChange={setMasterVolume}
+            />
+            <div style={{ opacity: 0.78, fontSize: "0.84rem", marginTop: "0.35rem" }}>
+              Scales every song's own volume. At 100%, songs play at the volume set
+              for each one. The combined level tops out at 200%.
             </div>
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.35rem",
-              }}
-            >
-              <button
-                className="DialogButton themedeck-fit themedeck-wrap"
-                onClick={handleCopyErrorLog}
-                disabled={errorLogBusy !== null}
-                style={{
-                  textAlign: "left",
-                  fontSize: "0.92rem",
-                  paddingRight: "0.65rem",
-                  paddingLeft: "0.65rem",
-                }}
-              >
-                {errorLogBusy === "copy"
-                  ? "Copying full error log..."
-                  : "Copy full error log"}
-              </button>
-              <button
-                className="DialogButton themedeck-fit themedeck-wrap"
-                onClick={handleSaveErrorLog}
-                disabled={errorLogBusy !== null}
-                style={{
-                  textAlign: "left",
-                  fontSize: "0.92rem",
-                  paddingRight: "0.65rem",
-                  paddingLeft: "0.65rem",
-                }}
-              >
-                {errorLogBusy === "save"
-                  ? "Saving full error log..."
-                  : "Save full error log to file"}
-              </button>
-              <button
-                className="DialogButton themedeck-fit themedeck-wrap"
-                onClick={handleToggleErrorLog}
-                disabled={errorLogBusy !== null}
-                style={{
-                  textAlign: "left",
-                  fontSize: "0.92rem",
-                  paddingRight: "0.65rem",
-                  paddingLeft: "0.65rem",
-                }}
-              >
-                {errorLogBusy === "load"
-                  ? "Loading error log..."
-                  : errorLogVisible
-                    ? "Hide full error log"
-                    : "Show full error log"}
-              </button>
-            </div>
-            {errorLogStatus ? (
-              <div
-                style={{
-                  fontSize: "0.82rem",
-                  opacity: 0.88,
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {errorLogStatus}
-              </div>
-            ) : null}
-            {errorLogSavedPath ? (
-              <div
-                style={{
-                  fontSize: "0.78rem",
-                  fontFamily: "monospace",
-                  opacity: 0.85,
-                  overflowWrap: "anywhere",
-                }}
-              >
-                Saved file: {errorLogSavedPath}
-              </div>
-            ) : null}
-            {errorLogVisible ? (
-              <pre
-                style={{
-                  width: "100%",
-                  maxHeight: "18rem",
-                  margin: 0,
-                  overflow: "auto",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  background: "rgba(0, 0, 0, 0.28)",
-                  borderRadius: "0.4rem",
-                  padding: "0.55rem",
-                  fontSize: "0.72rem",
-                  lineHeight: 1.35,
-                  userSelect: "text",
-                }}
-              >
-                {errorLogContent || "No log content loaded."}
-              </pre>
-            ) : null}
           </div>
         </PanelSectionRow>
       </PanelSection>
-      <div style={{ marginTop: "-0.75rem" }}>
+      <div>
         <PanelSection>
           <PanelSectionRow>
             <ToggleField
@@ -6914,7 +6575,8 @@ const Content = () => {
               <div style={{ opacity: 0.8, fontSize: "0.85rem" }}>
                 Choose when ThemeDeck music should stop during game launch:
               </div>
-              <div
+              <Focusable
+                flow-children="column"
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -6936,9 +6598,9 @@ const Content = () => {
                     },
                   ] as Array<{ value: LaunchStopMode; label: string }>
                 ).map((option) => (
-                  <button
+                  <ControllerButton
                     key={option.value}
-                    className="DialogButton themedeck-fit themedeck-wrap"
+                    className="themedeck-fit themedeck-wrap"
                     onClick={() => setLaunchStopMode(option.value)}
                     role="radio"
                     aria-checked={launchStopMode === option.value}
@@ -6964,9 +6626,9 @@ const Content = () => {
                       {launchStopMode === option.value ? "(x)" : "( )"}
                     </span>
                     <span>{option.label}</span>
-                  </button>
+                  </ControllerButton>
                 ))}
-              </div>
+              </Focusable>
             </div>
           </PanelSectionRow>
           <PanelSectionRow>
@@ -6991,7 +6653,8 @@ const Content = () => {
               <div style={{ opacity: 0.8, fontSize: "0.85rem" }}>
                 Choose where the card starts before fine-tuning offsets.
               </div>
-              <div
+              <Focusable
+                flow-children="column"
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -7009,9 +6672,9 @@ const Content = () => {
                     { value: "bottom_right", label: "Bottom right" },
                   ] as Array<{ value: NowPlayingCardAnchor; label: string }>
                 ).map((option) => (
-                  <button
+                  <ControllerButton
                     key={option.value}
-                    className="DialogButton themedeck-fit themedeck-wrap"
+                    className="themedeck-fit themedeck-wrap"
                     onClick={() =>
                       updateNowPlayingCardSettings({ anchor: option.value })
                     }
@@ -7039,9 +6702,9 @@ const Content = () => {
                       {nowPlayingCardSettings.anchor === option.value ? "(x)" : "( )"}
                     </span>
                     <span>{option.label}</span>
-                  </button>
+                  </ControllerButton>
                 ))}
-              </div>
+              </Focusable>
               <div style={{ marginTop: "0.35rem" }}>
                 <SliderField
                   value={Math.round(nowPlayingCardSettings.offsetX)}
@@ -7120,14 +6783,43 @@ const Content = () => {
             />
           </PanelSectionRow>
           <PanelSectionRow>
+            <div style={{ fontWeight: 600 }}>Global/Ambient & Store Music</div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ControllerButton
+              className="themedeck-fit themedeck-wrap"
+              onClick={() => Navigation.Navigate("/themedeck/global")}
+              style={{
+                textAlign: "left",
+                fontSize: "0.92rem",
+                paddingRight: "0.65rem",
+                paddingLeft: "0.65rem",
+              }}
+            >
+              Choose global/ambient track...
+            </ControllerButton>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ControllerButton
+              className="themedeck-fit themedeck-wrap"
+              onClick={() => Navigation.Navigate("/themedeck/store")}
+              style={{
+                textAlign: "left",
+                fontSize: "0.92rem",
+                paddingRight: "0.65rem",
+                paddingLeft: "0.65rem",
+              }}
+            >
+              Choose store-only track...
+            </ControllerButton>
+          </PanelSectionRow>
+          <PanelSectionRow>
             <div style={{ width: "100%" }}>
-              <div style={{ fontWeight: 600 }}>
-                Global/ambient interruption behavior
-              </div>
               <div style={{ opacity: 0.8, fontSize: "0.85rem" }}>
                 When game/store music interrupts global ambient:
               </div>
-              <div
+              <Focusable
+                flow-children="column"
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -7153,9 +6845,9 @@ const Content = () => {
                     },
                   ] as Array<{ value: AmbientInterruptionMode; label: string }>
                 ).map((option) => (
-                  <button
+                  <ControllerButton
                     key={option.value}
-                    className="DialogButton themedeck-fit themedeck-wrap"
+                    className="themedeck-fit themedeck-wrap"
                     onClick={() => setAmbientInterruptionMode(option.value)}
                     role="radio"
                     aria-checked={ambientInterruptionMode === option.value}
@@ -7181,38 +6873,10 @@ const Content = () => {
                       {ambientInterruptionMode === option.value ? "(x)" : "( )"}
                     </span>
                     <span>{option.label}</span>
-                  </button>
+                  </ControllerButton>
                 ))}
-              </div>
+              </Focusable>
             </div>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <button
-              className="DialogButton themedeck-fit themedeck-wrap"
-              onClick={() => Navigation.Navigate("/themedeck/global")}
-              style={{
-                textAlign: "left",
-                fontSize: "0.92rem",
-                paddingRight: "0.65rem",
-                paddingLeft: "0.65rem",
-              }}
-            >
-              Choose global/ambient track...
-            </button>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <button
-              className="DialogButton themedeck-fit themedeck-wrap"
-              onClick={() => Navigation.Navigate("/themedeck/store")}
-              style={{
-                textAlign: "left",
-                fontSize: "0.92rem",
-                paddingRight: "0.65rem",
-                paddingLeft: "0.65rem",
-              }}
-            >
-              Choose store-only track...
-            </button>
           </PanelSectionRow>
           <PanelSectionRow>
             <ToggleField
@@ -7248,8 +6912,8 @@ const Content = () => {
                   ytDlpStatus.firefox_cookies_enabled ? "enabled" : "disabled"
                 }`}
               </div>
-              <button
-                className="DialogButton themedeck-fit themedeck-wrap"
+              <ControllerButton
+                className="themedeck-fit themedeck-wrap"
                 onClick={handleUpdateYtDlp}
                 disabled={ytDlpBusy}
                 style={{
@@ -7257,12 +6921,10 @@ const Content = () => {
                   fontSize: "0.92rem",
                   paddingRight: "0.65rem",
                   paddingLeft: "0.65rem",
-                  color: "#ff6b6b",
-                  border: "1px solid rgba(255, 107, 107, 0.7)",
                 }}
               >
                 {ytDlpBusy ? "Updating..." : "Update YouTube support"}
-              </button>
+              </ControllerButton>
             </div>
           </PanelSectionRow>
         </PanelSection>
@@ -7285,7 +6947,8 @@ const Content = () => {
             <div style={{ opacity: 0.75, fontSize: "0.8rem", marginTop: "0.15rem" }}>
               Total library games detected: {libraryGames.length}
             </div>
-            <div
+            <Focusable
+              flow-children="column"
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -7306,9 +6969,9 @@ const Content = () => {
                   },
                 ] as Array<{ value: BulkAssignMode; label: string }>
               ).map((option) => (
-                <button
+                <ControllerButton
                   key={option.value}
-                  className="DialogButton themedeck-fit themedeck-wrap"
+                  className="themedeck-fit themedeck-wrap"
                   onClick={() => {
                     void handleBulkAssign(option.value);
                   }}
@@ -7326,12 +6989,12 @@ const Content = () => {
                   }}
                 >
                   {option.label}
-                </button>
+                </ControllerButton>
               ))}
-            </div>
+            </Focusable>
             <div style={{ marginTop: "0.5rem" }}>
-              <button
-                className="DialogButton themedeck-fit themedeck-wrap"
+              <ControllerButton
+                className="themedeck-fit themedeck-wrap"
                 onClick={handleStopBulkAssign}
                 disabled={!bulkAssign.running}
                 style={{
@@ -7342,7 +7005,7 @@ const Content = () => {
                 }}
               >
                 STOP
-              </button>
+              </ControllerButton>
             </div>
             {(bulkAssign.running || bulkAssign.message) && (
               <div style={{ marginTop: "0.55rem" }}>
@@ -7395,7 +7058,8 @@ const Content = () => {
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
-          <div
+          <Focusable
+            flow-children="column"
             style={{
               width: "100%",
               display: "flex",
@@ -7403,8 +7067,8 @@ const Content = () => {
               gap: "0.45rem",
             }}
           >
-            <button
-              className="DialogButton themedeck-fit themedeck-wrap"
+            <ControllerButton
+              className="themedeck-fit themedeck-wrap"
               onClick={() => setShowMissingGames((prev) => !prev)}
               style={{
                 textAlign: "left",
@@ -7414,7 +7078,7 @@ const Content = () => {
               }}
             >
               {showMissingGames ? "Hide games without music" : "Show games without music"}
-            </button>
+            </ControllerButton>
             {showMissingGames ? (
               <div
                 style={{
@@ -7486,224 +7150,123 @@ const Content = () => {
                 )}
               </div>
             ) : null}
-          </div>
+          </Focusable>
         </PanelSectionRow>
       </PanelSection>
-      <PanelSection title="Global / ambient track">
-        {!globalTrack ? (
-          <PanelSectionRow>
-            <div>No global track selected.</div>
-          </PanelSectionRow>
-        ) : (
-          <PanelSectionRow>
-            <Focusable style={{ width: "100%" }}>
-              <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-                {globalTrack.filename}
-              </div>
-              <div style={{ opacity: 0.8, fontSize: "0.9rem", overflowWrap: "anywhere" }}>
-                {globalTrack.path}
-              </div>
-              <div
-                style={{
-                  display: "flex",
-                  gap: "0.5rem",
-                  marginTop: "0.5rem",
-                  flexWrap: "nowrap",
-                }}
-              >
-                <button
-                  className="DialogButton"
-                  style={{
-                    width: "3rem",
-                    height: "2.6rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                  }}
-                  title={
-                    playback.appId === GLOBAL_AMBIENT_APP_ID &&
-                    playback.status === "playing"
-                      ? "Pause preview"
-                      : "Preview track"
-                  }
-                  onClick={handleGlobalPreviewToggle}
-                >
-                  {playback.appId === GLOBAL_AMBIENT_APP_ID &&
-                  playback.status === "playing" ? (
-                    <FaPause />
-                  ) : (
-                    <FaPlay />
-                  )}
-                </button>
-                <button
-                  className="DialogButton"
-                  style={{
-                    width: "3rem",
-                    height: "2.6rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                  }}
-                  title="Remove global ambient music"
-                  onClick={handleRemoveGlobalTrack}
-                >
-                  <FaTrash />
-                </button>
-              </div>
-              <div style={{ marginTop: "0.5rem" }}>
-                <SliderField
-                  value={Math.round(globalTrack.volume * 100)}
-                  label={globalTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
-                  min={0}
-                  max={200}
-                  step={5}
-                  valueSuffix="%"
-                  showValue
-                  onChange={handleGlobalVolumeChange}
-                />
-              </div>
-              <div style={{ marginTop: "0.35rem" }}>
-                <SliderField
-                  value={globalTrack.startOffset}
-                  label={globalTrack.additionalTracks?.length ? "Start skip (first song)" : "Start skip"}
-                  min={0}
-                  max={30}
-                  step={0.25}
-                  valueSuffix="s"
-                  showValue
-                  onChange={handleGlobalStartOffsetChange}
-                />
-              </div>
-              <div style={{ marginTop: "0.35rem" }}>
-                <ToggleField
-                  checked={globalTrack.loop}
-                  label="Loop track"
-                  description="Play continuously when this track is active."
-                  onChange={handleGlobalLoopChange}
-                />
-              </div>
-            </Focusable>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-      <PanelSection title="Store-only track">
-        {!storeTrack ? (
-          <PanelSectionRow>
-            <div>No store-only track selected.</div>
-          </PanelSectionRow>
-        ) : (
-          <PanelSectionRow>
-            <Focusable style={{ width: "100%" }}>
-              <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-                {storeTrack.filename}
-              </div>
-              <div style={{ opacity: 0.8, fontSize: "0.9rem", overflowWrap: "anywhere" }}>
-                {storeTrack.path}
-              </div>
-              <div
-                style={{
-                  display: "flex",
-                  gap: "0.5rem",
-                  marginTop: "0.5rem",
-                  flexWrap: "nowrap",
-                }}
-              >
-                <button
-                  className="DialogButton"
-                  style={{
-                    width: "3rem",
-                    height: "2.6rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                  }}
-                  title={
-                    playback.appId === STORE_TRACK_APP_ID &&
-                    playback.status === "playing"
-                      ? "Pause preview"
-                      : "Preview track"
-                  }
-                  onClick={handleStorePreviewToggle}
-                >
-                  {playback.appId === STORE_TRACK_APP_ID &&
-                  playback.status === "playing" ? (
-                    <FaPause />
-                  ) : (
-                    <FaPlay />
-                  )}
-                </button>
-                <button
-                  className="DialogButton"
-                  style={{
-                    width: "3rem",
-                    height: "2.6rem",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 0,
-                  }}
-                  title="Remove store-only music"
-                  onClick={handleRemoveStoreTrack}
-                >
-                  <FaTrash />
-                </button>
-              </div>
-              <div style={{ marginTop: "0.5rem" }}>
-                <SliderField
-                  value={Math.round(storeTrack.volume * 100)}
-                  label={storeTrack.additionalTracks?.length ? "Volume (first song)" : "Volume"}
-                  min={0}
-                  max={200}
-                  step={5}
-                  valueSuffix="%"
-                  showValue
-                  onChange={handleStoreVolumeChange}
-                />
-              </div>
-              <div style={{ marginTop: "0.35rem" }}>
-                <SliderField
-                  value={storeTrack.startOffset}
-                  label={storeTrack.additionalTracks?.length ? "Start skip (first song)" : "Start skip"}
-                  min={0}
-                  max={30}
-                  step={0.25}
-                  valueSuffix="s"
-                  showValue
-                  onChange={handleStoreStartOffsetChange}
-                />
-              </div>
-              <div style={{ marginTop: "0.35rem" }}>
-                <ToggleField
-                  checked={storeTrack.loop}
-                  label="Loop track"
-                  description="Play continuously when this track is active."
-                  onChange={handleStoreLoopChange}
-                />
-              </div>
-            </Focusable>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-      <PanelSection title="ThemeDeck master volume">
+      <PanelSection title="Error log & diagnostics">
         <PanelSectionRow>
-          <div style={{ width: "100%" }}>
-            <SliderField
-              value={masterVolume}
-              label="Master volume"
-              min={0}
-              max={200}
-              step={1}
-              valueSuffix="%"
-              showValue
-              onChange={setMasterVolume}
-            />
-            <div style={{ opacity: 0.78, fontSize: "0.84rem", marginTop: "0.35rem" }}>
-              Scales every song's own volume. At 100%, songs play at the volume set
-              for each one. The combined level tops out at 200%.
+          <div
+            style={{
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.45rem",
+            }}
+          >
+            <div style={{ opacity: 0.85, fontSize: "0.86rem" }}>
+              If anything fails, copy or save the full error log and send it with
+              your report. It includes the ThemeDeck debug log, build details,
+              environment info, and YouTube support paths.
             </div>
+            <Focusable
+              flow-children="column"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.35rem",
+              }}
+            >
+              <ControllerButton
+                className="themedeck-fit themedeck-wrap"
+                onClick={handleCopyErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "copy"
+                  ? "Copying full error log..."
+                  : "Copy full error log"}
+              </ControllerButton>
+              <ControllerButton
+                className="themedeck-fit themedeck-wrap"
+                onClick={handleSaveErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "save"
+                  ? "Saving full error log..."
+                  : "Save full error log to file"}
+              </ControllerButton>
+              <ControllerButton
+                className="themedeck-fit themedeck-wrap"
+                onClick={handleToggleErrorLog}
+                disabled={errorLogBusy !== null}
+                style={{
+                  textAlign: "left",
+                  fontSize: "0.92rem",
+                  paddingRight: "0.65rem",
+                  paddingLeft: "0.65rem",
+                }}
+              >
+                {errorLogBusy === "load"
+                  ? "Loading error log..."
+                  : errorLogVisible
+                    ? "Hide full error log"
+                    : "Show full error log"}
+              </ControllerButton>
+            </Focusable>
+            {errorLogStatus ? (
+              <div
+                style={{
+                  fontSize: "0.82rem",
+                  opacity: 0.88,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {errorLogStatus}
+              </div>
+            ) : null}
+            {errorLogSavedPath ? (
+              <div
+                style={{
+                  fontSize: "0.78rem",
+                  fontFamily: "monospace",
+                  opacity: 0.85,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                Saved file: {errorLogSavedPath}
+              </div>
+            ) : null}
+            {errorLogVisible ? (
+              <pre
+                style={{
+                  width: "100%",
+                  maxHeight: "18rem",
+                  margin: 0,
+                  overflow: "auto",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  background: "rgba(0, 0, 0, 0.28)",
+                  borderRadius: "0.4rem",
+                  padding: "0.55rem",
+                  fontSize: "0.72rem",
+                  lineHeight: 1.35,
+                  userSelect: "text",
+                }}
+              >
+                {errorLogContent || "No log content loaded."}
+              </pre>
+            ) : null}
           </div>
         </PanelSectionRow>
       </PanelSection>
@@ -7930,17 +7493,31 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
     return () => window.clearTimeout(timeoutId);
   }, [appId]);
 
-  useEffect(
-    () => () => {
+  // The game or ambient/store scope whose page is currently open; null once this page has been left.
+  const openPageAppIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    openPageAppIdRef.current = appId;
+    return () => {
+      openPageAppIdRef.current = null;
+      // Drop a YouTube preview that is still loading, so it can't start later.
+      youtubeSessionRef.current += 1;
+      setYoutubeLoading(false);
       const preview = previewAudioRef.current;
       if (preview) {
         preview.pause();
         preview.src = "";
         previewAudioRef.current = null;
       }
-    },
-    []
-  );
+      stopPagePreview(appId);
+    };
+  }, [appId]);
+
+  const startSongPreview = (song: GameTrack) => {
+    void playTrack(song, "manual").then(() => {
+      // The song may have finished loading after the page was left.
+      if (openPageAppIdRef.current !== appId) stopPagePreview(appId);
+    });
+  };
 
   const saveFromPath = async (fullPath: string) => {
     if (!appId) return;
@@ -8208,12 +7785,12 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
     stopPreview();
     playlistSelections.set(appId, song.path);
     if (sharedAudio && currentPlayingTrack?.path === song.path) sharedAudio.currentTime = 0;
-    void playTrack({...song, appId, additionalTracks: undefined}, "manual");
+    startSongPreview({...song, appId, additionalTracks: undefined});
   };
 
   const handleSongStartOffsetChange = async (path: string, value: number) => {
     if (!track || !appId) return;
-    const startOffset = clamp(value, 0, 30);
+    const startOffset = clamp(value, 0, MAX_START_SKIP);
     const withOffset = <T extends {path: string; startOffset: number}>(song: T): T =>
       song.path === path ? {...song, startOffset} : song;
     setTrack({...withOffset(track), additionalTracks: track.additionalTracks?.map(withOffset)});
@@ -8252,7 +7829,7 @@ const ChangeTheme = ({scope}: {scope?: "global" | "store"}) => {
       stopPlayback(false, "handleTrackPreviewToggle_manualPause");
       return;
     }
-    playTrack(track, "manual");
+    startSongPreview(track);
   };
 
   const audioFiles = useMemo(
@@ -8857,11 +8434,16 @@ const handleSongStorageChanged = () => {
 };
 
 export default definePlugin(() => {
-  routerHook.addGlobalComponent("ThemeDeckNowPlaying", NowPlayingCard);
   const stopDeckShelves = startDeckShelvesIntegration(fetchTracks, getSteamLibraryGames);
-  startLocationWatcher();
-  startSteamAppWatchers();
-  startAutoPlaybackCoordinator();
+  // Everything that reads preferences waits until they've loaded.
+  let dismounted = false;
+  void loadPreferences().finally(() => {
+    if (dismounted) return;
+    routerHook.addGlobalComponent("ThemeDeckNowPlaying", NowPlayingCard);
+    startLocationWatcher();
+    startSteamAppWatchers();
+    startAutoPlaybackCoordinator();
+  });
   const gamePatches = GAME_DETAIL_ROUTES.map((path) =>
     injectBridgeIntoRoute(path)
   );
@@ -8891,17 +8473,11 @@ export default definePlugin(() => {
 
   return {
     name: "ThemeDeck",
-    titleView: (
-      <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.1 }}>
-        <div className={staticClasses.Title}>ThemeDeck</div>
-        <div style={{ fontSize: "0.68rem", opacity: 0.72, marginTop: "0.1rem" }}>
-          {BUILD_LABEL.replace(/^ThemeDeck Build\s*/, "")}
-        </div>
-      </div>
-    ),
+    titleView: <div className={staticClasses.Title}>ThemeDeck</div>,
     icon: <FaMusic />,
     content: <Content />,
     onDismount() {
+      dismounted = true;
       routerHook.removeGlobalComponent("ThemeDeckNowPlaying");
       stopDeckShelves();
       stopLocationWatcher();

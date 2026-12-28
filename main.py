@@ -63,7 +63,7 @@ def clamp(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
     return max(minimum, min(maximum, value))
 
 
-def clamp_seconds(value: float, minimum: float = 0.0, maximum: float = 30.0) -> float:
+def clamp_seconds(value: float, minimum: float = 0.0, maximum: float = 60.0) -> float:
     return max(minimum, min(maximum, value))
 
 
@@ -80,6 +80,7 @@ class Plugin:
         self._store_track_key = "__store__"
         self._settings_dir = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
         self._tracks_file = self._settings_dir / "tracks.json"
+        self._preferences_file = self._settings_dir / "preferences.json"
         self._youtube_support_settings_file = (
             self._settings_dir / "youtube-support.json"
         )
@@ -130,6 +131,37 @@ class Plugin:
 
     async def get_tracks(self) -> dict[str, dict[str, Any]]:
         return self._tracks
+
+    async def get_preferences(self) -> dict[str, str]:
+        try:
+            with self._preferences_file.open("r", encoding="utf-8") as handle:
+                return {
+                    key: value
+                    for key, value in json.load(handle).items()
+                    if isinstance(value, str)
+                }
+        except FileNotFoundError:
+            return {}
+        except Exception as error:
+            decky.logger.error(f"Failed to read preferences.json: {error}")
+            return {}
+
+    async def save_preferences(self, values: dict[str, str]) -> None:
+        """Merge the given values into preferences.json."""
+        preferences = await self.get_preferences()
+        preferences.update(
+            (key, value)
+            for key, value in values.items()
+            if key.startswith("themedeck:") and isinstance(value, str)
+        )
+        self._settings_dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix="preferences-", dir=str(self._settings_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(preferences, handle, indent=2)
+            Path(name).replace(self._preferences_file)
+        finally:
+            Path(name).unlink(missing_ok=True)
 
     async def backup_songs(self) -> dict[str, Any]:
         """Snapshot assignments and stream their audio to a ZIP off the event loop."""
