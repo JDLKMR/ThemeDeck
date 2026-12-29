@@ -5410,11 +5410,20 @@ const useNowPlayingCardSettings = (): [
 };
 
 
-/** Puts the panel at the top now, and again the moment anything scrolls it while
- *  it settles. A scroll event arrives before that position is drawn. */
-function holdPanelAtTop(from: Element | null): () => void {
-  const parents: Element[] = [];
+// True when the panel was removed because the menu closed, not because you left the plugin
+let keepPlace = false;
+
+/** Puts the panel at the top when it's opened from the plugin list, and holds it
+ *  there while it settles. Reopening the menu, or `skip`, leaves it alone. */
+function holdPanelAtTop(from: Element | null, skip = false): () => void {
+  const parents: HTMLElement[] = [];
   for (let el = from?.parentElement; el; el = el.parentElement) parents.push(el);
+  // Decky's wrapper around a plugin's panel: it stays when only the menu closes
+  const wrapper = parents.find((el) => el.style.paddingTop === "16px");
+  const remember = () => {
+    setTimeout(() => (keepPlace = !!wrapper?.isConnected));
+  };
+  if (skip || keepPlace) return remember;
   const toTop = () => parents.forEach((el) => { if (el.scrollTop > 0) el.scrollTop = 0; });
   const stop = () => parents.forEach((el) => el.removeEventListener("scroll", toTop));
   toTop();
@@ -5424,6 +5433,7 @@ function holdPanelAtTop(from: Element | null): () => void {
   return () => {
     timers.forEach(clearTimeout);
     stop();
+    remember();
   };
 }
 
@@ -6489,8 +6499,9 @@ const Content = () => {
   // Open the panel at the top before it's painted. Nothing is focused.
   useLayoutEffect(() => holdPanelAtTop(pageRef.current), []);
 
+  // No ScrollPanel: the menu already scrolls, and a rebuilt one loses the focused row
   return (
-    <ScrollPanel>
+    <>
       <div
         ref={pageRef}
         className="themedeck-main"
@@ -7308,7 +7319,7 @@ const Content = () => {
         </PanelSectionRow>
       </PanelSection>
       </div>
-    </ScrollPanel>
+    </>
   );
 };
 

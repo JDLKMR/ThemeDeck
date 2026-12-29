@@ -1,6 +1,6 @@
 {
   "name": "themedeck",
-  "version": "4.2.1-1",
+  "version": "4.2.1-2",
   "description": "ThemeDeck plays game, global, and store-specific music tracks based on where you are in Gaming Mode.",
   "type": "module",
   "scripts": {
@@ -20,7 +20,7 @@
     "music",
     "themes"
   ],
-  "author": "Your Name <you@example.com>",
+  "author": "BrenticusMaximus",
   "license": "BSD-3-Clause",
   "bugs": {
     "url": "https://github.com/BrenticusMaximus/ThemeDeck/issues"
